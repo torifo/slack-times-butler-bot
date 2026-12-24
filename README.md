@@ -72,7 +72,7 @@ llm-gateway は Claude のサブスクリプション枠で動くローカル AP
 ## ディレクトリ構成
 
 ```
-times_butler/
+slack-times-butler-bot/
 ├── app.py               # アプリケーションエントリポイント
 ├── settings.py          # 設定管理（pydantic-settings）
 ├── dependencies.py      # DI ヘルパー
@@ -104,11 +104,11 @@ times_butler/
 ### 1. リポジトリをクローンして依存関係をインストール
 
 ```bash
-git clone <repository-url>
-cd times_butler
+git clone https://github.com/torifo/slack-times-butler-bot.git
+cd slack-times-butler-bot
 python -m venv .venv
 source .venv/bin/activate
-pip install -e .
+pip install -r requirements.txt
 ```
 
 ### 2. 環境変数を設定
@@ -123,7 +123,7 @@ cp .env.example .env
 
 | 変数名 | 説明 |
 |--------|------|
-| `SLACK_SIGNING_SECRET` | Slack App の Signing Secret |
+| `SLACK_SIGNING_SECRET` | Slack App の Signing Secret（空だと起動しない） |
 | `SLACK_BOT_TOKEN` | Bot User OAuth Token（`xoxb-...`） |
 | `SLACK_APP_TOKEN` | App-Level Token（Socket Mode 使用時、`xapp-...`） |
 
@@ -171,7 +171,7 @@ cp .env.example .env
 ### 3. 起動
 
 ```bash
-uvicorn app:app --host 0.0.0.0 --port 8000 --reload
+uvicorn app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 > Slack App の設定（OAuth Scope・Event Subscriptions・Slash Commands）の詳細手順は [docs/setup.md](docs/setup.md) を参照してください。
