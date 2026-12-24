@@ -54,7 +54,8 @@ class SlackService:
     def post_message(self, channel: str, text: str, thread_ts: str | None = None) -> None:
         if not self.client or not channel:
             return
-        kwargs: dict[str, Any] = {"channel": channel, "text": text}
+        # 投稿や LLM の文に混ざった <!channel> などで、チャンネル全体に通知を飛ばさない
+        kwargs: dict[str, Any] = {"channel": channel, "text": text.replace("<!", "&lt;!")}
         if thread_ts:
             kwargs["thread_ts"] = thread_ts
         self.client.chat_postMessage(**kwargs)

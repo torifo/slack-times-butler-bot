@@ -201,11 +201,18 @@ private channel で URL 投稿を拾いたいなら、private channel 側のイ�
 
 は、DB にメッセージが入っていないと期待どおりに動かない。
 
-### 7.3 署名検証は未実装
+### 7.3 401 が返るとき
 
-現状の `/slack/events` と `/slack/commands/times` は、Slack 署名検証をまだ入れていない。
+`/slack/events` と `/slack/commands/times` は、Slack の署名が合わない要求と、時刻が 5 分以上ずれた要求を 401 で断る。
 
-今すぐの不具合原因ではないが、公開運用前には実装が必要。
+* `SLACK_SIGNING_SECRET` が Slack App の Signing Secret と同じか
+* サーバーの時計がずれていないか
+
+`SLACK_SIGNING_SECRET` が空のときは起動しない。
+
+### 7.4 ほかのチャンネルでは動かない
+
+イベントもコマンドも、`SOURCE_CHANNEL` か `POST_TARGET_CHANNEL` に入れたチャンネルのものだけを扱う。
 
 ## 8. 今日の確認順
 

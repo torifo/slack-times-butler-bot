@@ -66,6 +66,30 @@
 * systemd:
   [deploy/systemd/times-butler.service.example](../deploy/systemd/times-butler.service.example)
 
+### 5.1 専用のユーザーで動かす
+
+root では動かさない。書けるのは `data/` だけ、`.env` は読めるだけにする。
+
+```bash
+useradd --system --no-create-home --shell /usr/sbin/nologin times-butler
+cd /opt/times_butler
+python3.11 -m venv .venv && .venv/bin/pip install -r requirements.txt
+mkdir -p data
+chown -R root:times-butler . && chmod -R o-rwx .
+chown -R times-butler:times-butler data
+chmod 640 .env
+cp deploy/systemd/times-butler.service.example /etc/systemd/system/times-butler.service
+systemctl daemon-reload && systemctl enable --now times-butler
+```
+
+確かめ:
+
+```bash
+systemctl show -p User times-butler                       # User=times-butler
+curl -s http://127.0.0.1:8000/health                      # {"status":"ok"}
+curl -s -X POST http://127.0.0.1:8000/slack/events        # {"detail":"Unauthorized"}
+```
+
 ## 6. Slack 側で必要な設定
 
 ### 6.1 Socket Mode

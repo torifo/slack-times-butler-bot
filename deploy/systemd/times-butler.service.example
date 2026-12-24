@@ -4,13 +4,21 @@ After=network.target
 
 [Service]
 Type=simple
-User=deploy
-Group=deploy
+User=times-butler
+Group=times-butler
 WorkingDirectory=/opt/times_butler
 EnvironmentFile=/opt/times_butler/.env
 ExecStart=/opt/times_butler/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=3
+
+# 書けるのは data/ だけにする
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/times_butler/data
 
 [Install]
 WantedBy=multi-user.target

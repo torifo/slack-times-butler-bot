@@ -392,12 +392,12 @@ class ServicesTestCase(unittest.TestCase):
                 slack_service,
                 "C-src",
                 "C-post",
-                "F0B2DHP5A3Z",
+                "F0CANVAS001",
             )
 
         self.assertEqual([("C-src", 500)], history_service.calls)
         self.assertEqual([("C-post", "weekly:2026-05-08")], slack_service.posts)
-        self.assertEqual([("F0B2DHP5A3Z", "# Weekly Daily Summary\n## 2026-05-08")], slack_service.canvas_updates)
+        self.assertEqual([("F0CANVAS001", "# Weekly Daily Summary\n## 2026-05-08")], slack_service.canvas_updates)
         self.assertEqual("weekly:2026-05-08", result)
 
     def test_weekly_digest_skips_before_last_business_day(self) -> None:

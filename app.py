@@ -14,7 +14,9 @@ from routes.health import router as health_router
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title=settings.app_name)
+    if not settings.slack_signing_secret.strip():
+        raise RuntimeError("SLACK_SIGNING_SECRET が空です。Slack からの要求か確かめられないため起動しません")
+    app = FastAPI(title=settings.app_name, docs_url=None, redoc_url=None, openapi_url=None)
     app.include_router(health_router)
     app.include_router(events_router)
     app.include_router(commands_router)

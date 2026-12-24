@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from fastapi import HTTPException, Request
+from slack_sdk.signature import SignatureVerifier
+
 from repositories.digest_repository import DigestRepository
 from repositories.message_repository import MessageRepository
 from repositories.settings_repository import SettingsRepository
@@ -18,6 +21,20 @@ from services.tag_service import TagService
 from services.url_summary_service import UrlSummaryService
 from services.welcome_service import WelcomeService
 from settings import get_settings
+
+
+async def get_slack_body(request: Request) -> bytes:
+    """Slack が署名した要求の本文だけを返す（時刻のずれは 5 分まで）。"""
+    body = await request.body()
+    if not SignatureVerifier(get_settings().slack_signing_secret).is_valid_request(body, dict(request.headers)):
+        raise HTTPException(status_code=401)
+    return body
+
+
+def is_configured_channel(channel: str) -> bool:
+    """times の中身をほかの場所に出さず、ほかの場所の投稿も取り込まないための確かめ。"""
+    settings = get_settings()
+    return bool(channel) and channel in (settings.source_channel, settings.post_target_channel)
 
 
 @lru_cache(maxsize=1)

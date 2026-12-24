@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
 
 from dependencies import (
     get_history_service,
     get_reaction_service,
     get_settings,
+    get_slack_body,
     get_slack_service,
     get_tag_repository,
     get_tag_service,
     get_url_summary_service,
     get_welcome_service,
+    is_configured_channel,
 )
 from handlers.tag_handler import TagHandler
 from handlers.url_handler import UrlHandler
@@ -30,11 +32,17 @@ class SlackEnvelope(BaseModel):
 
 
 @router.post("/events")
-def handle_events(payload: SlackEnvelope) -> dict[str, str]:
+def handle_events(background_tasks: BackgroundTasks, slack_body: bytes = Depends(get_slack_body)) -> dict[str, str]:
+    payload = SlackEnvelope.model_validate_json(slack_body)
     if payload.type == "url_verification":
         return {"challenge": payload.challenge or ""}
 
-    event = payload.event
+    # Slack は 3 秒以内に返事が無いと同じイベントを送り直すため、LLM を待つ処理は返事のあとに回す
+    background_tasks.add_task(process_event, payload.event)
+    return {"status": "accepted"}
+
+
+def process_event(event: dict) -> None:
     event_type = event.get("type")
     if event_type == "message" and not event.get("bot_id"):
         url_handler = UrlHandler(
@@ -50,7 +58,9 @@ def handle_events(payload: SlackEnvelope) -> dict[str, str]:
         text = event.get("text", "")
         if not channel:
             logger.warning("Skipping message event because channel id could not be resolved. ts=%s", message_ts)
-            return {"status": "accepted"}
+            return
+        if not is_configured_channel(channel):
+            return
         get_history_service().ingest_event_message(channel=channel, payload=event)
         if event.get("thread_ts") and text.lower().startswith("tag:"):
             tag_handler.apply_instruction(message_ts=event["thread_ts"], text=text)
@@ -65,12 +75,10 @@ def handle_events(payload: SlackEnvelope) -> dict[str, str]:
                 get_slack_service().post_message(channel=channel, text=reply, thread_ts=message_ts)
 
     if event_type == "member_joined_channel":
+        channel = get_slack_service().resolve_channel_id(event, fallback=get_settings().post_target_channel)
+        if not is_configured_channel(channel):
+            return
         WelcomeHandler(
             slack_service=get_slack_service(),
             welcome_service=get_welcome_service(),
-        ).handle_member_joined(
-            channel=get_slack_service().resolve_channel_id(event, fallback=get_settings().post_target_channel),
-            user_id=event.get("user", ""),
-        )
-
-    return {"status": "accepted"}
+        ).handle_member_joined(channel=channel, user_id=event.get("user", ""))
