@@ -26,8 +26,11 @@ Slack の times チャンネルに投稿した内容を「気づき資産」に�
 
 | 機能 | 説明 |
 |------|------|
-| 日次ダイジェスト | 平日 18:30 に当日の投稿をまとめて自動投稿 |
-| 週次ダイジェスト | 毎週金曜 19:00 に週全体の振り返りを自動投稿 |
+| 日次ダイジェスト | 営業日の 18:30 に、前回のまとめから後の投稿をまとめて自動投稿（前の日の夜の投稿も入る） |
+| 休み明けダイジェスト | 休みの次の営業日の 9:00 に、休みの間の投稿をまとめて自動投稿 |
+| 週次ダイジェスト | 週の最後の営業日の 19:00 に週全体の振り返りを自動投稿 |
+| Canvas の記録 | 週次と同じときに Canvas を書き直す。新しい週が上に積まれ、過去の週も残る |
+| まとめに入る投稿 | チャンネルの表に出ている投稿だけ。スレッドの中だけの返信は入らない（「チャンネルにも投稿」を付けた返信は入る） |
 | URL 補助スレッド | URL を含む投稿を検知し、要約・対象読者ラベル・解説をスレッドで返信 |
 | 気づき（kidzuki）抽出 | 技術的発見・実務の学び・改善気づきを LLM で自動抽出 |
 | タグ管理 | Bot が自動タグ付け。スレッド内で `tag: 技術, 業務改善` のように修正可能 |
@@ -53,19 +56,16 @@ URL の内容に応じて以下のラベルを付与します。
 | Slack SDK | Slack Bolt for Python |
 | スケジューラ | APScheduler |
 | DB | SQLite |
-| LLM | llm-gateway 経由の Claude（既定）／ JAPAN AI API（フォールバック） |
+| LLM | JAPAN AI（2 つのモデルを順に）／ llm-gateway 経由の Claude（最後の控え） |
 
-### LLM バックエンド
+### LLM を呼ぶ順番
 
-`LLM_BACKEND` で切り替えます。
+1. JAPAN AI の `JAPAN_AI_MODEL`
+2. JAPAN AI の `JAPAN_AI_FALLBACK_MODEL`
+3. 同じホストの llm-gateway（Claude）
 
-| 値 | 動作 |
-|----|------|
-| `claude_gateway` | 同一ホストの llm-gateway（`127.0.0.1`）へ要求し、失敗時は JAPAN AI → ルールベース要約へ段階的にフォールバック |
-| `japan_ai`（既定） | 従来どおり JAPAN AI のみ。失敗時はルールベース要約 |
-
-llm-gateway は Claude のサブスクリプション枠で動くローカル API で、このリポジトリには含まれません。
-未起動・未設定でも JAPAN AI 側で動作は継続します。
+どれかが使える返事を返した時点で止まります。すべて失敗したときは、投稿先の先頭のチャンネルにだけ失敗を知らせます。
+llm-gateway は Claude のサブスクリプション枠で動くローカル API で、このリポジトリには含まれません。無くても 1 と 2 で動きます。
 
 ---
 
@@ -132,15 +132,14 @@ cp .env.example .env
 | 変数名 | 説明 |
 |--------|------|
 | `SOURCE_CHANNEL` | 読み取り対象チャンネルの ID |
-| `SOURCE_CHANNEL_NAME` | ダイジェスト見出しに表示するチャンネル名（未設定なら ID を表示） |
-| `POST_TARGET_CHANNEL` | Bot が投稿するチャンネルの ID |
-| `WEEKLY_SUMMARY_CANVAS_ID` | 週次サマリーを書き込む Canvas の ID（不要なら空） |
+| `OWNER_USER_IDS` | 本人の Slack ユーザー ID（カンマ区切り）。ほかの人の投稿は手がかりにだけ使う（空なら全員を本人として扱う） |
+| `POST_TARGET_CHANNEL` | Bot が投稿するチャンネルの ID（カンマ区切り。失敗の知らせは先頭にだけ出す） |
+| `WEEKLY_SUMMARY_CANVAS_ID` | まとめを積む Canvas の ID（不要なら空）。毎回まるごと書き直すため、手で書き足した内容は消える |
 
 **LLM（llm-gateway）**
 
 | 変数名 | 説明 |
 |--------|------|
-| `LLM_BACKEND` | `claude_gateway` または `japan_ai`（デフォルト: `japan_ai`） |
 | `LLM_GATEWAY_URL` | llm-gateway のベース URL（デフォルト: `http://127.0.0.1:8100`） |
 | `LLM_GATEWAY_URL_BACKUP` | 本命ポートが塞がっていた場合の接続先（デフォルト: `http://127.0.0.1:8101`） |
 | `LLM_GATEWAY_TIMEOUT_SECONDS` | llm-gateway の応答待ち秒数（デフォルト: `180.0`） |
@@ -151,12 +150,11 @@ cp .env.example .env
 |--------|------|
 | `JAPAN_AI_API_KEY` | JAPAN AI の API Key |
 | `JAPAN_AI_BASE_URL` | JAPAN AI の Base URL |
-| `JAPAN_AI_MODEL` | 使用するモデル名（例: `gpt-4o`） |
-| `JAPAN_AI_USER_ID` | リクエストに付与するユーザー ID |
-| `JAPAN_AI_CHAT_ENDPOINT` | チャット API のパス（デフォルト: `/chat/v2`） |
-| `JAPAN_AI_TEMPERATURE` | 生成温度（デフォルト: `0.1`） |
-| `JAPAN_AI_ARTIFACT_IDS` | RAG 使用時の Artifact ID（不要なら空） |
-| `REQUEST_TIMEOUT_SECONDS` | JAPAN AI の応答待ち秒数（デフォルト: `20.0`） |
+| `JAPAN_AI_MODEL` | 最初に使うモデル名（空なら JAPAN AI は使わない） |
+| `JAPAN_AI_FALLBACK_MODEL` | 失敗したときに使うモデル名（不要なら空） |
+| `JAPAN_AI_USER_ID` | リクエストに付与するユーザー ID（個人のキーで必要） |
+| `JAPAN_AI_CHAT_ENDPOINT` | チャット API のパス（OpenAI 互換の形のもの） |
+| `REQUEST_TIMEOUT_SECONDS` | JAPAN AI の応答待ち秒数（デフォルト: `120.0`） |
 
 **動作設定**
 
@@ -164,6 +162,7 @@ cp .env.example .env
 |--------|------|
 | `DATABASE_PATH` | SQLite ファイルのパス（デフォルト: `data/times_butler.sqlite3`） |
 | `DAILY_DIGEST_CRON` | 日次ダイジェストの実行時刻（cron 形式、デフォルト: `30 18 * * *`） |
+| `OFFDAY_DIGEST_CRON` | 休み明けダイジェストの実行時刻（cron 形式、デフォルト: `0 9 * * *`） |
 | `WEEKLY_DIGEST_CRON` | 週次ダイジェストの実行時刻（cron 形式、デフォルト: `0 19 * * FRI`） |
 | `DEFAULT_EXPLANATION_LEVEL` | URL 解説のわかりやすさレベル（1〜3、デフォルト: `2`） |
 | `URL_REACTION_NAME` | URL 投稿へのリアクション絵文字名（デフォルト: `eyes`） |
@@ -175,6 +174,16 @@ uvicorn app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 > Slack App の設定（OAuth Scope・Event Subscriptions・Slash Commands）の詳細手順は [docs/setup.md](docs/setup.md) を参照してください。
+
+---
+
+## 過去のまとめを作り足す
+
+指定した日を含む週から今日までのまとめを作り、保存します。Slack には何も送りません。Canvas には、次の週次の更新で載ります。
+
+```bash
+python -m jobs.backfill 2026-12-21
+```
 
 ---
 

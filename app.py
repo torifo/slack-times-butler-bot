@@ -3,13 +3,14 @@ from __future__ import annotations
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI
 
-from dependencies import get_digest_service, get_history_service, get_settings, get_slack_service
-from handlers.digest_handler import DigestHandler
-from jobs.daily_digest_job import run_daily_digest
+from dependencies import get_digest_handler, get_history_service, get_settings, get_slack_service
+from jobs.daily_digest_job import run_daily_digest, run_offday_digest
 from jobs.weekly_digest_job import run_weekly_digest
 from routes.commands import router as commands_router
 from routes.events import router as events_router
 from routes.health import router as health_router
+from services.digest_schedule import cron_time
+from settings import split_ids
 
 
 def create_app() -> FastAPI:
@@ -25,49 +26,33 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     def startup() -> None:
-        digest_handler = DigestHandler(get_digest_service())
         history_service = get_history_service()
-        slack_service = get_slack_service()
-        daily_minute, daily_hour, *_ = settings.daily_digest_cron.split()
-        weekly_minute, weekly_hour, *_weekly_rest = settings.weekly_digest_cron.split()
-        weekly_day = settings.weekly_digest_cron.split()[-1]
-
         if settings.source_channel:
             history_service.sync_history(channel=settings.source_channel)
 
-        scheduler.add_job(
-            run_daily_digest,
-            "cron",
-            day_of_week="mon-fri",
-            hour=int(daily_hour),
-            minute=int(daily_minute),
-            kwargs={
-                "digest_handler": digest_handler,
-                "history_service": history_service,
-                "slack_service": slack_service,
-                "source_channel": settings.source_channel,
-                "post_channel": settings.post_target_channel,
-            },
-            id="daily-digest",
-            replace_existing=True,
-        )
-        scheduler.add_job(
-            run_weekly_digest,
-            "cron",
-            day_of_week="mon-fri",
-            hour=int(weekly_hour),
-            minute=int(weekly_minute),
-            kwargs={
-                "digest_handler": digest_handler,
-                "history_service": history_service,
-                "slack_service": slack_service,
-                "source_channel": settings.source_channel,
-                "post_channel": settings.post_target_channel,
-                "canvas_id": settings.weekly_summary_canvas_id,
-            },
-            id="weekly-digest",
-            replace_existing=True,
-        )
+        common = {
+            "digest_handler": get_digest_handler(),
+            "history_service": history_service,
+            "slack_service": get_slack_service(),
+            "source_channel": settings.source_channel,
+            "post_channels": split_ids(settings.post_target_channel),
+        }
+        for job_id, job, cron, extra in (
+            ("offday-digest", run_offday_digest, settings.offday_digest_cron, {}),
+            ("daily-digest", run_daily_digest, settings.daily_digest_cron, {}),
+            ("weekly-digest", run_weekly_digest, settings.weekly_digest_cron, {"canvas_id": settings.weekly_summary_canvas_id}),
+        ):
+            clock = cron_time(cron)
+            scheduler.add_job(
+                job,
+                "cron",
+                day_of_week="mon-fri",
+                hour=clock.hour,
+                minute=clock.minute,
+                kwargs=common | extra,
+                id=job_id,
+                replace_existing=True,
+            )
         if not scheduler.running:
             scheduler.start()
 

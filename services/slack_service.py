@@ -8,6 +8,7 @@ from typing import Any
 try:
     from slack_sdk import WebClient
     from slack_sdk.errors import SlackApiError
+    from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 except ModuleNotFoundError:  # pragma: no cover
     WebClient = None
 
@@ -31,19 +32,22 @@ class SlackService:
 
     def __init__(self, bot_token: str):
         self.client = WebClient(token=bot_token) if (WebClient and bot_token) else None
+        if self.client:
+            self.client.retry_handlers.append(RateLimitErrorRetryHandler(max_retry_count=3))
 
-    def fetch_channel_history(self, channel: str, limit: int = 200) -> list[dict[str, Any]]:
+    def fetch_channel_history(self, channel: str, oldest: datetime) -> list[dict[str, Any]]:
         if not self.client or not channel:
             return []
-        cursor: str | None = None
         messages: list[dict[str, Any]] = []
+        cursor: str | None = None
         while True:
-            response = self.client.conversations_history(channel=channel, limit=min(limit, 200), cursor=cursor)
+            response = self.client.conversations_history(
+                channel=channel, oldest=str(oldest.timestamp()), limit=200, cursor=cursor
+            )
             messages.extend(response.get("messages", []))
-            cursor = response.get("response_metadata", {}).get("next_cursor")
-            if not cursor or len(messages) >= limit:
-                break
-        return messages[:limit]
+            cursor = (response.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                return messages
 
     def get_permalink(self, channel: str, message_ts: str) -> str:
         if not self.client:

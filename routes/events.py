@@ -20,6 +20,7 @@ from dependencies import (
 from handlers.tag_handler import TagHandler
 from handlers.url_handler import UrlHandler
 from handlers.welcome_handler import WelcomeHandler
+from settings import split_ids
 
 router = APIRouter(prefix="/slack")
 logger = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ def process_event(event: dict) -> None:
                 get_slack_service().post_message(channel=channel, text=reply, thread_ts=message_ts)
 
     if event_type == "member_joined_channel":
-        channel = get_slack_service().resolve_channel_id(event, fallback=get_settings().post_target_channel)
+        channel = get_slack_service().resolve_channel_id(event, fallback=next(iter(split_ids(get_settings().post_target_channel)), ""))
         if not is_configured_channel(channel):
             return
         WelcomeHandler(

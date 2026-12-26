@@ -18,3 +18,5 @@ class MessageRecord:
     extracted_urls: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     kidzuki_flag: bool = False
+    quotes: list[dict[str, str]] = field(default_factory=list)
+    image_count: int = 0

@@ -40,7 +40,9 @@ class MessageRepository:
                     has_url INTEGER NOT NULL DEFAULT 0,
                     extracted_urls TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL,
-                    kidzuki_flag INTEGER NOT NULL DEFAULT 0
+                    kidzuki_flag INTEGER NOT NULL DEFAULT 0,
+                    quotes TEXT NOT NULL DEFAULT '[]',
+                    image_count INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS tags (
@@ -65,22 +67,19 @@ class MessageRepository:
                     digest_key TEXT PRIMARY KEY,
                     period_label TEXT NOT NULL,
                     summary TEXT NOT NULL,
-                    activity_metrics TEXT NOT NULL DEFAULT '[]',
-                    themes TEXT NOT NULL DEFAULT '[]',
-                    theme_breakdown TEXT NOT NULL DEFAULT '[]',
-                    learnings TEXT NOT NULL DEFAULT '[]',
-                    momentum_signals TEXT NOT NULL DEFAULT '[]',
-                    notable_points TEXT NOT NULL DEFAULT '[]',
-                    action_candidates TEXT NOT NULL DEFAULT '[]',
-                    url_summaries TEXT NOT NULL DEFAULT '[]',
+                    items TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL
                 );
                 """
             )
-            columns = {row["name"] for row in connection.execute("PRAGMA table_info(digests)").fetchall()}
-            for name in ("activity_metrics", "theme_breakdown", "momentum_signals", "notable_points"):
-                if name not in columns:
-                    connection.execute(f"ALTER TABLE digests ADD COLUMN {name} TEXT NOT NULL DEFAULT '[]'")
+            for table, column in (
+                ("messages", "quotes TEXT NOT NULL DEFAULT '[]'"),
+                ("messages", "image_count INTEGER NOT NULL DEFAULT 0"),
+                ("digests", "items TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                existing = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+                if column.split()[0] not in existing:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
     def upsert_message(self, message: MessageRecord) -> None:
         created_at = self._normalize_datetime(message.created_at)
@@ -89,9 +88,9 @@ class MessageRepository:
                 """
                 INSERT INTO messages (
                     message_ts, thread_ts, channel_id, user_id, text, normalized_text,
-                    permalink, has_url, extracted_urls, created_at, kidzuki_flag
+                    permalink, has_url, extracted_urls, created_at, kidzuki_flag, quotes, image_count
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(message_ts) DO UPDATE SET
                     thread_ts = excluded.thread_ts,
                     channel_id = excluded.channel_id,
@@ -102,7 +101,9 @@ class MessageRepository:
                     has_url = excluded.has_url,
                     extracted_urls = excluded.extracted_urls,
                     created_at = excluded.created_at,
-                    kidzuki_flag = excluded.kidzuki_flag
+                    kidzuki_flag = excluded.kidzuki_flag,
+                    quotes = excluded.quotes,
+                    image_count = excluded.image_count
                 """,
                 (
                     message.message_ts,
@@ -116,6 +117,8 @@ class MessageRepository:
                     json.dumps(message.extracted_urls, ensure_ascii=False),
                     created_at.isoformat(),
                     int(message.kidzuki_flag),
+                    json.dumps(message.quotes, ensure_ascii=False),
+                    message.image_count,
                 ),
             )
             connection.execute("DELETE FROM tags WHERE message_ts = ?", (message.message_ts,))
@@ -143,6 +146,23 @@ class MessageRepository:
                 (start_at.isoformat(), end_at.isoformat()),
             ).fetchall()
         return [self._row_to_message(row) for row in rows]
+
+    def get_text(self, message_ts: str) -> str | None:
+        with self.connect() as connection:
+            row = connection.execute("SELECT text FROM messages WHERE message_ts = ?", (message_ts,)).fetchone()
+        return row["text"] if row else None
+
+    def delete_missing(self, channel_id: str, start_at: datetime, kept: set[str]) -> int:
+        """start_at より後の投稿のうち、kept に無いものを消す。"""
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT message_ts FROM messages WHERE channel_id = ? AND created_at >= ?",
+                (channel_id, self._normalize_datetime(start_at).isoformat()),
+            ).fetchall()
+            gone = [(row["message_ts"],) for row in rows if row["message_ts"] not in kept]
+            connection.executemany("DELETE FROM messages WHERE message_ts = ?", gone)
+            connection.executemany("DELETE FROM tags WHERE message_ts = ?", gone)
+        return len(gone)
 
     def search_messages(
         self,
@@ -220,6 +240,8 @@ class MessageRepository:
             created_at=datetime.fromisoformat(row["created_at"]),
             tags=sorted(set(raw_tags)),
             kidzuki_flag=bool(row["kidzuki_flag"]),
+            quotes=json.loads(row["quotes"]),
+            image_count=row["image_count"],
         )
 
     @staticmethod

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from models.message import MessageRecord
 from repositories.message_repository import MessageRepository
@@ -8,6 +8,15 @@ from services.kidzuki_service import KidzukiService
 from services.slack_service import SlackService
 from services.tag_service import TagService
 from services.text_utils import extract_urls, normalize_text
+
+
+# shortcut: これより前に直された投稿・消された投稿は、手元に古いまま残る。困るなら広げる
+SYNC_WINDOW = timedelta(days=10)
+
+# 人が書いた投稿の種類。参加の知らせや、消された投稿の跡（tombstone）などは取り込まない
+HUMAN_SUBTYPES = (None, "file_share", "thread_broadcast", "me_message")
+
+QUOTE_LIMIT = 600
 
 
 class HistoryService:
@@ -23,19 +32,28 @@ class HistoryService:
         self.tag_service = tag_service
         self.kidzuki_service = kidzuki_service
 
-    def sync_history(self, channel: str, limit: int = 200) -> int:
-        imported = 0
-        for payload in self.slack_service.fetch_channel_history(channel=channel, limit=limit):
-            if self.upsert_payload(channel=channel, payload=payload):
-                imported += 1
-        return imported
+    def sync_history(self, channel: str, since: datetime | None = None) -> int:
+        """since より後の投稿を取り直し、Slack で消された投稿は手元からも消す。"""
+        since = since or datetime.now(UTC) - SYNC_WINDOW
+        payloads = self.slack_service.fetch_channel_history(channel=channel, oldest=since)
+        if not payloads:
+            return 0
+        kept = {item["ts"] for item in payloads if self.upsert_payload(channel=channel, payload=item)}
+        self.repository.delete_missing(channel_id=channel, start_at=since, kept=kept)
+        return len(kept)
 
     def ingest_event_message(self, channel: str, payload: dict[str, object]) -> bool:
         return self.upsert_payload(channel=channel, payload=payload)
 
     def upsert_payload(self, channel: str, payload: dict[str, object]) -> bool:
-        text = str(payload.get("text", "")).strip()
-        if not text:
+        if payload.get("bot_id") or payload.get("subtype") not in HUMAN_SUBTYPES:
+            return False
+        # スレッドの中だけの返信は、まとめで表に出さないよう取り込まない。チャンネルにも出した返信は取り込む
+        if payload.get("thread_ts") not in (None, payload.get("ts")) and payload.get("subtype") != "thread_broadcast":
+            return False
+        text = str(payload.get("text") or "").strip()
+        quotes = self._extract_quotes(payload)
+        if not text and not quotes:
             return False
         message_ts = str(payload.get("ts", "")).strip()
         if not message_ts:
@@ -55,9 +73,23 @@ class HistoryService:
                 created_at=self._resolve_created_at(payload, message_ts),
                 tags=self.tag_service.infer_tags(text),
                 kidzuki_flag=self.kidzuki_service.is_kidzuki(text),
+                quotes=quotes,
+                image_count=sum(str(item.get("mimetype", "")).startswith("image/") for item in payload.get("files") or []),
             )
         )
         return True
+
+    @staticmethod
+    def _extract_quotes(payload: dict[str, object]) -> list[dict[str, str]]:
+        """転送した投稿と、リンク先の説明を取り出す。author は転送した投稿を書いた人の ID（リンクなら空）。"""
+        quotes: list[dict[str, str]] = []
+        for item in payload.get("attachments") or []:
+            shared = bool(item.get("is_share") or item.get("is_msg_unfurl"))
+            parts = [item.get("text")] if shared else [item.get("title"), item.get("text")]
+            text = " ".join(" ".join(str(part) for part in parts if part).split()) or str(item.get("fallback") or "")
+            if text:
+                quotes.append({"author": str(item.get("author_id") or "unknown") if shared else "", "text": text[:QUOTE_LIMIT]})
+        return quotes
 
     def _resolve_created_at(self, payload: dict[str, object], message_ts: str) -> datetime:
         raw = self._optional_str(payload.get("created_at"))

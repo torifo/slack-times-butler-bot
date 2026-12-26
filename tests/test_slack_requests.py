@@ -35,9 +35,10 @@ class SlackRequestsTestCase(unittest.TestCase):
                 "SLACK_SIGNING_SECRET": SECRET,
                 "SLACK_BOT_TOKEN": "",
                 "SOURCE_CHANNEL": SOURCE,
-                "POST_TARGET_CHANNEL": "C0POST",
+                "POST_TARGET_CHANNEL": "C0POST, C0SOURCE",
                 "DATABASE_PATH": str(self.database_path),
-                "LLM_BACKEND": "japan_ai",
+                "LLM_GATEWAY_URL": "",
+                "LLM_GATEWAY_URL_BACKUP": "",
                 "JAPAN_AI_API_KEY": "",
             },
         )
@@ -131,6 +132,11 @@ class SlackRequestsTestCase(unittest.TestCase):
         self.assertEqual({"status": "accepted"}, response.json())
         self.assertEqual(1, self.saved("読んだ"))
         self.assertEqual([SOURCE], [channel for channel, _text in self.posts])
+
+    def test_digest_command_answers_when_every_ai_fails(self) -> None:
+        self.assertIn(
+            self.command("digest week").json()["text"], ("まとめを作れませんでした", "まとめる投稿がまだありません")
+        )
 
     def test_url_verification_returns_the_challenge(self) -> None:
         body = json.dumps({"type": "url_verification", "challenge": "abc"})

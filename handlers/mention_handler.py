@@ -16,9 +16,9 @@ class MentionHandler:
         now = now or now_jst()
         lowered = text.lower()
         if "今日" in text or "daily" in lowered:
-            return self.digest_handler.build_daily(now)
+            return self.digest_handler.build_daily(now) or "まとめる投稿がまだありません"
         if "今週" in text or "weekly" in lowered:
-            return self.digest_handler.build_weekly(now)
+            return self.digest_handler.build_weekly(now) or "まとめる投稿がまだありません"
         if "search" in lowered or "検索" in text:
             query = text.replace("検索", "").replace("search", "").strip()
             return self.search_handler.handle(query=query)

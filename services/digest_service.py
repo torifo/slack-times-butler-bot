@@ -1,19 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from collections import defaultdict
+from datetime import date, datetime, timedelta
 
 from models.digest import DigestResult
 from repositories.digest_repository import DigestRepository
 from repositories.message_repository import MessageRepository
+from services.digest_schedule import DigestPeriod
 from services.llm_service import LlmService
-
-
-@dataclass(slots=True)
-class DailyDigestSnapshot:
-    day_label: str
-    message_count: int
-    digest: DigestResult
 
 
 class DigestService:
@@ -27,92 +21,53 @@ class DigestService:
         self.digest_repository = digest_repository
         self.llm_service = llm_service
 
-    def build_digest(self, digest_key: str, period_label: str, start_at: datetime, end_at: datetime) -> DigestResult:
-        cached = self.digest_repository.get(digest_key)
-        if cached and self._is_closed_period(end_at):
-            return cached
-
-        messages = self.message_repository.list_messages_between(start_at=start_at, end_at=end_at)
-        digest = self.llm_service.build_digest(period_label=period_label, messages=messages)
-        self.digest_repository.save(digest_key=digest_key, digest=digest)
+    def build(self, period: DigestPeriod, now: datetime) -> DigestResult | None:
+        stored = self.digest_repository.get(period.key)
+        if stored:
+            return stored
+        messages = self.message_repository.list_messages_between(start_at=period.start_at, end_at=period.end_at)
+        if not any(self.llm_service.is_owner(message.user_id) for message in messages):
+            return None
+        parents = {
+            message.thread_ts: self.message_repository.get_text(message.thread_ts)
+            for message in messages
+            if message.thread_ts and message.thread_ts != message.message_ts
+        }
+        digest = self.llm_service.build_digest(period=period, messages=messages, parents=parents)
+        if period.end_at <= now:
+            self.digest_repository.save(digest_key=period.key, digest=digest)
         return digest
 
-    def build_daily_snapshots(self, start_at: datetime, end_at: datetime) -> list[DailyDigestSnapshot]:
-        snapshots: list[DailyDigestSnapshot] = []
-        current = start_at
-        while current < end_at:
-            day_end = current + timedelta(days=1)
-            messages = self.message_repository.list_messages_between(start_at=current, end_at=day_end)
-            if messages:
-                day_label = current.date().isoformat()
-                digest = self.build_digest(
-                    digest_key=f"daily:{day_label}",
-                    period_label=f"{day_label} daily",
-                    start_at=current,
-                    end_at=day_end,
-                )
-                snapshots.append(
-                    DailyDigestSnapshot(
-                        day_label=day_label,
-                        message_count=len(messages),
-                        digest=digest,
-                    )
-                )
-            current = day_end
-        return snapshots
+    def build_post(self, period: DigestPeriod, now: datetime) -> str | None:
+        digest = self.build(period, now)
+        if not digest:
+            return None
+        return "\n".join([f"*{digest.period_label}のまとめ*", digest.headline, *(f"• {item}" for item in digest.items)])
 
-    def format_digest(self, digest: DigestResult) -> str:
-        if digest.summary.startswith("*") and (
-            "daily digest(" in digest.summary or "weekly digest(" in digest.summary
-        ):
-            return digest.summary
-        sections = [
-            f"*{digest.period_label} digest*",
-            digest.summary,
-        ]
-        if digest.activity_metrics:
-            sections.append("活動サマリ:\n" + "\n".join(f"• {item}" for item in digest.activity_metrics))
-        if digest.themes:
-            sections.append("主なテーマ:\n" + "\n".join(f"• {item}" for item in digest.themes))
-        if digest.theme_breakdown:
-            sections.append("テーマ配分:\n" + "\n".join(f"• {item}" for item in digest.theme_breakdown))
-        if digest.learnings:
-            sections.append("気づき:\n" + "\n".join(f"• {item}" for item in digest.learnings))
-        if digest.momentum_signals:
-            sections.append("流れの変化:\n" + "\n".join(f"• {item}" for item in digest.momentum_signals))
-        if digest.notable_points:
-            sections.append("印象的な論点:\n" + "\n".join(f"• {item}" for item in digest.notable_points))
-        if digest.action_candidates:
-            sections.append("アクション候補:\n" + "\n".join(f"• {item}" for item in digest.action_candidates))
-        if digest.url_summaries:
-            sections.append("共有URL:\n" + "\n".join(f"• {item}" for item in digest.url_summaries))
-        return "\n".join(sections)
+    def format_canvas(self, generated_at: datetime) -> str | None:
+        # shortcut: 毎回まるごと書き直す。1 回に送れるのは 1 MiB までなので、超える前に年ごとの Canvas に分ける
+        weeks: dict[date, list[tuple[date, bool, str, DigestResult]]] = defaultdict(list)
+        for key, digest in self.digest_repository.list_all():
+            kind, _, value = key.partition(":")
+            day = date.fromisoformat(value)
+            weeks[day - timedelta(days=day.weekday())].append((day, kind == "day", kind, digest))
+        if not weeks:
+            return None
 
-    def format_canvas_weekly_summary(self, snapshots: list[DailyDigestSnapshot], generated_at: datetime) -> str:
-        lines = [
-            "# Weekly Daily Summary",
-            f"更新日時: {generated_at.strftime('%Y-%m-%d %H:%M')}",
-            "",
-        ]
-        for snapshot in snapshots:
-            lines.extend(
-                [
-                    f"## {snapshot.day_label}",
-                    f"- 投稿数: {snapshot.message_count} 件",
-                    f"- 要約: {snapshot.digest.summary}",
-                ]
-            )
-            if snapshot.digest.themes:
-                lines.append("- 主なテーマ: " + " / ".join(snapshot.digest.themes[:3]))
-            if snapshot.digest.learnings:
-                lines.append("- 気づき: " + " / ".join(snapshot.digest.learnings[:2]))
-            if snapshot.digest.action_candidates:
-                lines.append("- 次の一手: " + " / ".join(snapshot.digest.action_candidates[:2]))
-            lines.append("")
+        lines = [f"更新日時: {generated_at:%Y-%m-%d %H:%M}", ""]
+        for monday in sorted(weeks, reverse=True):
+            lines += [f"## {monday.year}年{monday.month}月{monday.day}日の週", ""]
+            entries = sorted(weeks[monday], key=lambda entry: entry[:2])
+            for _, _, _, digest in (entry for entry in entries if entry[2] == "week"):
+                lines += self._canvas_block(digest)
+            for _, _, _, digest in (entry for entry in entries if entry[2] != "week"):
+                lines += [f"### {digest.period_label}", "", *self._canvas_block(digest)]
         return "\n".join(lines).strip()
 
     @staticmethod
-    def _is_closed_period(end_at: datetime) -> bool:
-        if end_at.tzinfo is None:
-            return end_at <= datetime.now(UTC).replace(tzinfo=None)
-        return end_at <= datetime.now(tz=end_at.tzinfo)
+    def _canvas_block(digest: DigestResult) -> list[str]:
+        # Canvas の Markdown は、空の行を挟まないと次の行と 1 つの段落につながる
+        block = [f"**{digest.headline}**", ""]
+        if digest.items:
+            block += [*(f"- {item}" for item in digest.items), ""]
+        return block

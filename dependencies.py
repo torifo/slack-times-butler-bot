@@ -5,11 +5,13 @@ from functools import lru_cache
 from fastapi import HTTPException, Request
 from slack_sdk.signature import SignatureVerifier
 
+from handlers.digest_handler import DigestHandler
 from repositories.digest_repository import DigestRepository
 from repositories.message_repository import MessageRepository
 from repositories.settings_repository import SettingsRepository
 from repositories.tag_repository import TagRepository
 from repositories.url_summary_repository import UrlSummaryRepository
+from services.digest_schedule import DigestSchedule, cron_time
 from services.digest_service import DigestService
 from services.history_service import HistoryService
 from services.kidzuki_service import KidzukiService
@@ -20,7 +22,7 @@ from services.slack_service import SlackService
 from services.tag_service import TagService
 from services.url_summary_service import UrlSummaryService
 from services.welcome_service import WelcomeService
-from settings import get_settings
+from settings import get_settings, split_ids
 
 
 async def get_slack_body(request: Request) -> bytes:
@@ -34,7 +36,7 @@ async def get_slack_body(request: Request) -> bytes:
 def is_configured_channel(channel: str) -> bool:
     """times の中身をほかの場所に出さず、ほかの場所の投稿も取り込まないための確かめ。"""
     settings = get_settings()
-    return bool(channel) and channel in (settings.source_channel, settings.post_target_channel)
+    return bool(channel) and channel in (settings.source_channel, *split_ids(settings.post_target_channel))
 
 
 @lru_cache(maxsize=1)
@@ -108,6 +110,19 @@ def get_digest_service() -> DigestService:
         message_repository=get_message_repository(),
         digest_repository=get_digest_repository(),
         llm_service=get_llm_service(),
+    )
+
+
+@lru_cache(maxsize=1)
+def get_digest_handler() -> DigestHandler:
+    settings = get_settings()
+    return DigestHandler(
+        digest_service=get_digest_service(),
+        schedule=DigestSchedule(
+            daily=cron_time(settings.daily_digest_cron),
+            offday=cron_time(settings.offday_digest_cron),
+            weekly=cron_time(settings.weekly_digest_cron),
+        ),
     )
 
 
