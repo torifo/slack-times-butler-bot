@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from threading import Lock
+
+from slack_sdk.errors import SlackApiError
 
 from models.message import MessageRecord
 from repositories.message_repository import MessageRepository
@@ -31,19 +34,18 @@ class HistoryService:
         self.repository = repository
         self.tag_service = tag_service
         self.kidzuki_service = kidzuki_service
+        self._sync_lock = Lock()
 
     def sync_history(self, channel: str, since: datetime | None = None) -> int:
         """since より後の投稿を取り直し、Slack で消された投稿は手元からも消す。"""
-        since = since or datetime.now(UTC) - SYNC_WINDOW
-        payloads = self.slack_service.fetch_channel_history(channel=channel, oldest=since)
-        if not payloads:
-            return 0
-        kept = {item["ts"] for item in payloads if self.upsert_payload(channel=channel, payload=item)}
-        self.repository.delete_missing(channel_id=channel, start_at=since, kept=kept)
-        return len(kept)
-
-    def ingest_event_message(self, channel: str, payload: dict[str, object]) -> bool:
-        return self.upsert_payload(channel=channel, payload=payload)
+        with self._sync_lock:
+            since = since or datetime.now(UTC) - SYNC_WINDOW
+            payloads = self.slack_service.fetch_channel_history(channel=channel, oldest=since)
+            if not payloads:
+                return 0
+            kept = {item["ts"] for item in payloads if self.upsert_payload(channel=channel, payload=item)}
+            self.repository.delete_missing(channel_id=channel, start_at=since, kept=kept)
+            return len(kept)
 
     def upsert_payload(self, channel: str, payload: dict[str, object]) -> bool:
         if payload.get("bot_id") or payload.get("subtype") not in HUMAN_SUBTYPES:
@@ -58,6 +60,13 @@ class HistoryService:
         message_ts = str(payload.get("ts", "")).strip()
         if not message_ts:
             return False
+        permalink = self.repository.get_permalink(channel, message_ts)
+        if not permalink:
+            try:
+                permalink = self.slack_service.get_permalink(channel=channel, message_ts=message_ts)
+            except SlackApiError:
+                # 空のまま保存し、次の取り込みでまた試す
+                permalink = ""
         urls = extract_urls(text)
         self.repository.upsert_message(
             MessageRecord(
@@ -67,7 +76,7 @@ class HistoryService:
                 user_id=self._optional_str(payload.get("user")) or "unknown",
                 text=text,
                 normalized_text=normalize_text(text),
-                permalink=self.slack_service.get_permalink(channel=channel, message_ts=message_ts),
+                permalink=permalink,
                 has_url=bool(urls),
                 extracted_urls=urls,
                 created_at=self._resolve_created_at(payload, message_ts),

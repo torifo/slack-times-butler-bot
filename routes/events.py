@@ -62,7 +62,7 @@ def process_event(event: dict) -> None:
             return
         if not is_configured_channel(channel):
             return
-        get_history_service().ingest_event_message(channel=channel, payload=event)
+        get_history_service().upsert_payload(channel=channel, payload=event)
         if event.get("thread_ts") and text.lower().startswith("tag:"):
             tag_handler.apply_instruction(message_ts=event["thread_ts"], text=text)
         else:

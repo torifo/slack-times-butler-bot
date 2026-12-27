@@ -152,6 +152,13 @@ class MessageRepository:
             row = connection.execute("SELECT text FROM messages WHERE message_ts = ?", (message_ts,)).fetchone()
         return row["text"] if row else None
 
+    def get_permalink(self, channel_id: str, message_ts: str) -> str:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT permalink FROM messages WHERE channel_id = ? AND message_ts = ?", (channel_id, message_ts)
+            ).fetchone()
+        return row["permalink"] if row else ""
+
     def delete_missing(self, channel_id: str, start_at: datetime, kept: set[str]) -> int:
         """start_at より後の投稿のうち、kept に無いものを消す。"""
         with self.connect() as connection:
@@ -164,65 +171,23 @@ class MessageRepository:
             connection.executemany("DELETE FROM tags WHERE message_ts = ?", gone)
         return len(gone)
 
-    def search_messages(
-        self,
-        keywords: list[str],
-        use_or: bool = False,
-        tags: list[str] | None = None,
-        has_url: bool | None = None,
-        start_date: datetime | None = None,
-        end_date: datetime | None = None,
-        limit: int = 20,
-    ) -> list[MessageRecord]:
-        clauses: list[str] = []
-        params: list[object] = []
-
-        if keywords:
-            operator = " OR " if use_or else " AND "
-            like_clauses = []
-            for keyword in keywords:
-                like_clauses.append("normalized_text LIKE ?")
-                params.append(f"%{keyword.lower()}%")
-            clauses.append(f"({' '.join([operator.join(like_clauses)])})")
-
-        if tags:
-            tag_placeholders = ",".join("?" for _ in tags)
-            clauses.append(
-                f"m.message_ts IN (SELECT message_ts FROM tags WHERE tag IN ({tag_placeholders}) GROUP BY message_ts HAVING COUNT(DISTINCT tag) >= ?)"
-            )
-            params.extend(tags)
-            params.append(len(tags))
-
-        if has_url is not None:
-            clauses.append("has_url = ?")
-            params.append(int(has_url))
-
-        if start_date:
-            start_date = self._normalize_datetime(start_date)
-            clauses.append("created_at >= ?")
-            params.append(start_date.isoformat())
-
-        if end_date:
-            end_date = self._normalize_datetime(end_date)
-            clauses.append("created_at < ?")
-            params.append(end_date.isoformat())
-
-        where_clause = "WHERE " + " AND ".join(clauses) if clauses else ""
-        query = f"""
-            SELECT
-                m.*,
-                COALESCE(json_group_array(t.tag), '[]') AS tags_json
-            FROM messages m
-            LEFT JOIN tags t ON t.message_ts = m.message_ts
-            {where_clause}
-            GROUP BY m.message_ts
-            ORDER BY m.created_at DESC
-            LIMIT ?
-        """
-        params.append(limit)
-
+    def search_messages(self, keywords: list[str], limit: int = 20) -> list[MessageRecord]:
+        if not keywords:
+            return []
+        where = " AND ".join("instr(normalized_text, ?) > 0" for _ in keywords)
         with self.connect() as connection:
-            rows = connection.execute(query, params).fetchall()
+            rows = connection.execute(
+                f"""
+                SELECT m.*, json_group_array(t.tag) AS tags_json
+                FROM messages m
+                LEFT JOIN tags t ON t.message_ts = m.message_ts
+                WHERE {where}
+                GROUP BY m.message_ts
+                ORDER BY m.created_at DESC
+                LIMIT ?
+                """,
+                [*(keyword.lower() for keyword in keywords), limit],
+            ).fetchall()
         return [self._row_to_message(row) for row in rows]
 
     def _row_to_message(self, row: sqlite3.Row) -> MessageRecord:

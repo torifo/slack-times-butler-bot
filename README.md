@@ -6,44 +6,31 @@
 </p>
 <!-- tech-stack:end -->
 
-Slack の times チャンネルに投稿した内容を「気づき資産」に変える、個人用ナレッジ補助 Bot。
-
----
-
-## 概要
-
-**times-Butler** は、Slack 上の個人 times チャンネルを対象に、投稿内容の整理・再利用・理解促進を支援する Bot です。
-
-- 日々の気づきや学びをその場で終わらせず、蓄積・振り返りできる形に変換する
-- URL を貼るだけで内容の概要をスレッドに返してくれる
-- 毎日・毎週の自動ダイジェストで、書いたことを定期的に再整理できる
-
-初期ターゲットは **完全個人用（1チャンネル）** です。
-
----
+Slack の個人用 times チャンネルの投稿を SQLite に取り込み、定時にまとめを投稿する Bot です。
+`/times` で、自分だけに見えるまとめを作ったり、投稿を探したりできます。
 
 ## 主要機能
 
+時刻は日本時間です。定時のまとめは `POST_TARGET_CHANNEL` に指定した各チャンネルに投稿します。
+
 | 機能 | 説明 |
 |------|------|
-| 日次ダイジェスト | 営業日の 18:30 に、前回のまとめから後の投稿をまとめて自動投稿（前の日の夜の投稿も入る） |
-| 休み明けダイジェスト | 休みの次の営業日の 9:00 に、休みの間の投稿をまとめて自動投稿 |
-| 週次ダイジェスト | 週の最後の営業日の 19:00 に週全体の振り返りを自動投稿 |
-| Canvas の記録 | 週次と同じときに Canvas を書き直す。新しい週が上に積まれ、過去の週も残る |
-| まとめに入る投稿 | チャンネルの表に出ている投稿だけ。スレッドの中だけの返信は入らない（「チャンネルにも投稿」を付けた返信は入る） |
-| URL 補助スレッド | URL を含む投稿を検知し、要約・対象読者ラベル・解説をスレッドで返信 |
-| 気づき（kidzuki）抽出 | 技術的発見・実務の学び・改善気づきを LLM で自動抽出 |
-| タグ管理 | Bot が自動タグ付け。スレッド内で `tag: 技術, 業務改善` のように修正可能 |
-| キーワード検索 | `/times search <キーワード>` で過去投稿を SQL ベースで検索 |
-| ウェルカムメッセージ | チャンネルに新規参加したメンバーへの案内を自動送信 |
+| 毎日のまとめ | 営業日の 18:30 に、前回のまとめ以降の投稿をまとめる |
+| 休み明けのまとめ | 土日・祝日・12/31〜1/3 の次の営業日の 9:00 に、前の営業日の夕方からの投稿をまとめる |
+| 週のまとめ | 週の最後の営業日の 19:00 に、前の週の締め以降の投稿をまとめる |
+| Canvas | 週のまとめと一緒に更新。過去の週も残し、新しい週を上に置く |
+| 手動のまとめと検索 | `/times` で受付の返事をしてから、最新の投稿を取り込んで結果を返す。手動のまとめは保存せず、定時の投稿や Canvas にも入れない |
+| タグ | 言葉の一致で付ける |
 
-### URL 補助スレッドの対象読者ラベル
+取り込むのはチャンネルに出ている投稿です。スレッド内だけの返信は除き、「チャンネルにも投稿」を付けた返信は含めます。
 
-URL の内容に応じて以下のラベルを付与します。
+### Slack の Events と HTTP の入口を用意したときだけ動く機能
 
-- `エンジニア向け`
-- `ビジネス向け`
-- `両方`
+`/slack/events` で受け取ります。`/times` 用の Socket Mode では受け取りません。
+
+- URL の要約は投稿の文と URL だけを使い、リンク先の本文は読みません。要約と対象読者のラベルをスレッドに返します。
+- スレッドの `tag: +法務 -技術` でタグを変更できます。
+- チャンネルに新しく参加した人にあいさつします。
 
 ---
 
@@ -53,7 +40,7 @@ URL の内容に応じて以下のラベルを付与します。
 |----------|----------|
 | 言語 | Python 3.11 |
 | Web フレームワーク | FastAPI + uvicorn |
-| Slack SDK | Slack Bolt for Python |
+| Slack | Slack Bolt for Python（`/times` の受信）、Slack SDK for Python（投稿の取得・送信、Canvas の更新） |
 | スケジューラ | APScheduler |
 | DB | SQLite |
 | LLM | JAPAN AI（2 つのモデルを順に）／ llm-gateway 経由の Claude（最後の控え） |
@@ -64,7 +51,7 @@ URL の内容に応じて以下のラベルを付与します。
 2. JAPAN AI の `JAPAN_AI_FALLBACK_MODEL`
 3. 同じホストの llm-gateway（Claude）
 
-どれかが使える返事を返した時点で止まります。すべて失敗したときは、投稿先の先頭のチャンネルにだけ失敗を知らせます。
+どれかが使える返事を返した時点で止まります。定時のまとめですべて失敗したときは、投稿先の先頭のチャンネルにだけ失敗を知らせます。
 llm-gateway は Claude のサブスクリプション枠で動くローカル API で、このリポジトリには含まれません。無くても 1 と 2 で動きます。
 
 ---
@@ -78,14 +65,13 @@ slack-times-butler-bot/
 ├── dependencies.py      # DI ヘルパー
 ├── routes/              # FastAPI ルーター
 │   ├── events.py        # Slack イベント受信
-│   ├── commands.py      # Slash Command 受信
 │   └── health.py        # ヘルスチェック
-├── handlers/            # Slack イベント・コマンドのハンドラー
+├── handlers/            # イベントとまとめの処理
+│   └── times_command.py # Socket Mode で /times を受ける
 ├── services/            # ビジネスロジック
 ├── repositories/        # DB アクセス層（SQLite）
 ├── models/              # データモデル
-├── jobs/                # スケジュールジョブ（日次・週次 digest）
-├── prompts/             # LLM プロンプト（Markdown）
+├── jobs/                # 定時のまとめと過去分の作成
 ├── deploy/              # デプロイ設定サンプル（nginx / systemd）
 ├── docs/                # セットアップ手順・仕様書
 └── tests/               # テスト
@@ -125,14 +111,14 @@ cp .env.example .env
 |--------|------|
 | `SLACK_SIGNING_SECRET` | Slack App の Signing Secret（空だと起動しない） |
 | `SLACK_BOT_TOKEN` | Bot User OAuth Token（`xoxb-...`） |
-| `SLACK_APP_TOKEN` | App-Level Token（Socket Mode 使用時、`xapp-...`） |
+| `SLACK_APP_TOKEN` | `/times` に使う。空なら `/times` は動かない |
 
 **チャンネル**
 
 | 変数名 | 説明 |
 |--------|------|
 | `SOURCE_CHANNEL` | 読み取り対象チャンネルの ID |
-| `OWNER_USER_IDS` | 本人の Slack ユーザー ID（カンマ区切り）。ほかの人の投稿は手がかりにだけ使う（空なら全員を本人として扱う） |
+| `OWNER_USER_IDS` | 本人の Slack ユーザー ID（カンマ区切り）。`/times` の利用者とまとめの対象を決める。空なら全員を本人として扱う |
 | `POST_TARGET_CHANNEL` | Bot が投稿するチャンネルの ID（カンマ区切り。失敗の知らせは先頭にだけ出す） |
 | `WEEKLY_SUMMARY_CANVAS_ID` | まとめを積む Canvas の ID（不要なら空）。毎回まるごと書き直すため、手で書き足した内容は消える |
 
@@ -161,13 +147,25 @@ cp .env.example .env
 | 変数名 | 説明 |
 |--------|------|
 | `DATABASE_PATH` | SQLite ファイルのパス（デフォルト: `data/times_butler.sqlite3`） |
-| `DAILY_DIGEST_CRON` | 日次ダイジェストの実行時刻（cron 形式、デフォルト: `30 18 * * *`） |
-| `OFFDAY_DIGEST_CRON` | 休み明けダイジェストの実行時刻（cron 形式、デフォルト: `0 9 * * *`） |
-| `WEEKLY_DIGEST_CRON` | 週次ダイジェストの実行時刻（cron 形式、デフォルト: `0 19 * * FRI`） |
+| `DAILY_DIGEST_CRON` | 毎日のまとめの実行時刻（cron 形式、デフォルト: `30 18 * * *`） |
+| `OFFDAY_DIGEST_CRON` | 休み明けのまとめの実行時刻（cron 形式、デフォルト: `0 9 * * *`） |
+| `WEEKLY_DIGEST_CRON` | 週のまとめの実行時刻（cron 形式、デフォルト: `0 19 * * FRI`） |
 | `DEFAULT_EXPLANATION_LEVEL` | URL 解説のわかりやすさレベル（1〜3、デフォルト: `2`） |
 | `URL_REACTION_NAME` | URL 投稿へのリアクション絵文字名（デフォルト: `eyes`） |
 
-### 3. 起動
+`*_DIGEST_CRON` で使うのは分と時だけです。出す日は、土日・祝日・12/31〜1/3 を除く営業日の暦で決まります。
+
+### 3. Slack アプリで `/times` を設定
+
+1. Socket Mode をオンにします。
+2. `connections:write` を付けたアプリ用トークンを発行し、`SLACK_APP_TOKEN` に設定します。
+3. Slash Commands に `/times` を登録します。
+
+同じ `SLACK_APP_TOKEN` で 2 か所同時に動かさないでください。コマンドがどちらか片方にだけ届きます。
+
+Bot から Slack に接続するため、`/times` に外部公開の HTTP の入口は要りません。定時の投稿と Canvas の更新も外向きの通信だけで動きます。
+
+### 4. 起動
 
 ```bash
 uvicorn app:app --host 127.0.0.1 --port 8000 --reload
@@ -187,18 +185,17 @@ python -m jobs.backfill 2026-12-21
 
 ---
 
-## Slash Commands
+## `/times` の使い方
 
-`/times` コマンドにサブコマンドを組み合わせて使います。
+`SOURCE_CHANNEL` または `POST_TARGET_CHANNEL` のチャンネルで、本人だけが使えます。`OWNER_USER_IDS` が空なら、そのチャンネルの誰でも使えます。スレッドの外で入力してください。返事は入力した人だけに見えます。
 
 | コマンド | 説明 |
 |----------|------|
-| `/times digest today` | 当日のダイジェストを手動実行 |
-| `/times digest week` | 今週のダイジェストを手動実行 |
-| `/times search <キーワード>` | 過去投稿をキーワード検索 |
-| `/times kidzuki` | 気づき一覧を表示 |
-| `/times tags` | タグ一覧を表示 |
-| `/times level <1\|2\|3>` | URL 解説のわかりやすさレベルを変更 |
+| `/times digest today` | 今日の 0 時から今までのまとめ |
+| `/times digest week` | 今週の月曜の 0 時から今までのまとめ（土日も同じ） |
+| `/times search 言葉` | 投稿を探す。`/times search API 設計` なら、両方の言葉を含む投稿を新しい順に最大 10 件表示 |
+
+`/times` だけ、または `/times search` だけなら使い方を返します。まとめと検索は、受付の返事のあとに結果を返します。
 
 ---
 
@@ -206,7 +203,7 @@ python -m jobs.backfill 2026-12-21
 
 VPS へのデプロイを想定しています。`deploy/` 配下に設定例があります。
 
-- `deploy/nginx/` — リバースプロキシ設定サンプル
+- `deploy/nginx/` — HTTP でイベントを受ける場合のリバースプロキシ設定例
 - `deploy/systemd/` — systemd サービスユニットサンプル
 
 詳細は [docs/deploy_socket_slack_bot_riumu.md](docs/deploy_socket_slack_bot_riumu.md) を参照してください。

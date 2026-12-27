@@ -1,37 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 from typing import Any
 
-try:
-    from slack_sdk import WebClient
-    from slack_sdk.errors import SlackApiError
-    from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
-except ModuleNotFoundError:  # pragma: no cover
-    WebClient = None
-
-    class SlackApiError(Exception):
-        def __init__(self, response: dict[str, Any] | None = None):
-            self.response = response or {}
-
-
-@dataclass(slots=True)
-class SlackHistoryItem:
-    channel: str
-    ts: str
-    user: str
-    text: str
-    permalink: str
-    thread_ts: str | None = None
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
+from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
 
 class SlackService:
     logger = logging.getLogger(__name__)
 
     def __init__(self, bot_token: str):
-        self.client = WebClient(token=bot_token) if (WebClient and bot_token) else None
+        self.client = WebClient(token=bot_token) if bot_token else None
         if self.client:
             self.client.retry_handlers.append(RateLimitErrorRetryHandler(max_retry_count=3))
 

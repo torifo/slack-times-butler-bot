@@ -14,8 +14,7 @@ private channel に Bot を招待したのに機能していない場合の確�
 
 ### 2.1 FastAPI が起動しているか
 
-この Bot は HTTP の Request URL 方式が前提。
-そのため、ローカルまたはサーバーで FastAPI が起動していないと何も起きない。
+FastAPI の起動時に定時処理を始める。`SLACK_APP_TOKEN` があれば Socket Mode で Slack につなぐ。
 
 確認項目:
 
@@ -39,8 +38,8 @@ private channel に Bot を招待したのに機能していない場合の確�
 
 補足:
 
-* 現状コードは HTTP 受信前提なので `SLACK_APP_TOKEN` は未使用
-* `SOURCE_CHANNEL` と `POST_TARGET_CHANNEL` が空でも一部イベントは受かるが、運用上は設定しておく方がよい
+* `/times` には `SLACK_APP_TOKEN` が必要。空でも定時の投稿は動く。
+* `SOURCE_CHANNEL` と `POST_TARGET_CHANNEL` が両方空なら、`/times` もイベントも断る。
 
 ### 3.2 Python バージョン
 
@@ -56,7 +55,7 @@ private channel に Bot を招待したのに機能していない場合の確�
 
 ## 4. Slack 側の到達確認
 
-### 4.1 Event Subscriptions の Request URL が通っているか
+### 4.1 HTTP でイベントを受ける場合だけ、Event Subscriptions の Request URL が通っているか
 
 確認項目:
 
@@ -66,25 +65,19 @@ private channel に Bot を招待したのに機能していない場合の確�
 
 補足:
 
-* ここが通っていないと URL 投稿補助も welcome も動かない
+* URL の要約・`tag:`・入室のあいさつだけに必要。`/times` はここを通らない。
 
-### 4.2 Slash Command の Request URL が通っているか
+### 4.2 Socket Mode で `/times` を受けられるか
 
-確認項目:
-
-* `/times` が設定済み
-* Request URL が `/slack/commands/times` に向いている
-
-補足:
-
-* `routes/commands.py` の実装は `/slack/commands/times`
-* `/slack/commands` ではない
+* Slack アプリの Socket Mode がオンで、Slash Commands に `/times` が登録されているか
+* `SLACK_APP_TOKEN` に `connections:write` 付きのアプリ用トークンを設定したか
+* 起動時に `/times` の接続失敗が記録されていないか。`/health` が正常でも接続に失敗することがある
 
 ## 5. private channel で特に疑う点
 
 ### 5.1 scope が private channel に足りていない
 
-現状の仕様書は `channels:history` を中心に書いているが、private channel を読むにはそれだけでは足りない可能性が高い。
+非公開チャンネルの投稿を読むには `groups:history` が必要。
 
 優先確認:
 
@@ -148,7 +141,8 @@ private channel で URL 投稿を拾いたいなら、private channel 側のイ�
 動作条件:
 
 * `/times` が Slack 側で設定済み
-* Request URL が `/slack/commands/times`
+* Socket Mode で接続済み
+* 設定したチャンネルのスレッド外で、`OWNER_USER_IDS` の本人が入力（空なら全員）
 
 確認方法:
 
@@ -158,7 +152,7 @@ private channel で URL 投稿を拾いたいなら、private channel 側のイ�
 
 止まりやすい箇所:
 
-* Request URL のパス違い
+* アプリ用トークンの設定漏れ
 * Slash Command 未作成
 * Workspace 側で command 利用が止められている
 
@@ -170,40 +164,22 @@ private channel で URL 投稿を拾いたいなら、private channel 側のイ�
 * `POST_TARGET_CHANNEL` が設定されている
 * DB に digest 対象メッセージがある
 
-重要:
-
-* 現状実装には `HistoryService.sync_history()` を自動実行する導線がまだない
-* そのため、過去ログ取り込みをしていなければ digest の材料が空の可能性が高い
-
-つまり:
-
-* 「何も投稿されない」だけでなく
-* 「投稿されても中身が薄い」ことが起こりうる
+定時のまとめは、期間内に本人の投稿がないときは投稿しない。
 
 ## 7. 実装上の注意点
 
-### 7.1 app mention は未接続
+### 7.1 メンションには返事をしない
 
-`handlers/mention_handler.py` は存在するが、現状の `routes/events.py` では `app_mention` event を処理していない。
+動作確認には `/times search` を使う。言葉を付けなければ使い方が返る。
 
-つまり:
+### 7.2 投稿を取り込むタイミング
 
-* `@times-butler` と mention しても、今のコードでは反応しない可能性が高い
-
-### 7.2 履歴同期は未接続
-
-`services/history_service.py` はあるが、起動時やコマンド経由で同期する入口がまだない。
-
-つまり:
-
-* 検索
-* digest
-
-は、DB にメッセージが入っていないと期待どおりに動かない。
+起動時、定時のまとめを作る前、`/times` のまとめ・検索の前、`python -m jobs.backfill` の実行時に `SOURCE_CHANNEL` から取り込む。
+通常は直近 10 日分を取り直す。古い投稿を調べる場合は、過去分を取り込んだか確認する。
 
 ### 7.3 401 が返るとき
 
-`/slack/events` と `/slack/commands/times` は、Slack の署名が合わない要求と、時刻が 5 分以上ずれた要求を 401 で断る。
+`/slack/events` は、Slack の署名が合わない要求と、時刻が 5 分以上ずれた要求を 401 で断る。
 
 * `SLACK_SIGNING_SECRET` が Slack App の Signing Secret と同じか
 * サーバーの時計がずれていないか
@@ -218,16 +194,7 @@ private channel で URL 投稿を拾いたいなら、private channel 側のイ�
 
 1. FastAPI が起動していて `/health` が通るか確認する
 2. `.env` に `SLACK_BOT_TOKEN` などが入っているか確認する
-3. Slack の Event Subscriptions が `Verified` か確認する
-4. private channel 用の scope と event 種別が足りているか確認する
-5. `/times` command の URL が `/slack/commands/times` になっているか確認する
-6. private channel に URL を貼って、イベント到達の有無をサーバーログで見る
-7. DB にメッセージが入っているか確認する
-
-## 9. いま最有力の仮説
-
-現状で最も疑わしいのは次の 3 点。
-
-1. private channel 向け権限またはイベント購読が不足している
-2. FastAPI は起動していても Slack の Request URL 設定が未完了
-3. DB への履歴取り込み導線が未接続なので、検索や digest はまだ実質動かない
+3. 非公開チャンネルなら `groups:history` と Bot の参加を確認する
+4. Socket Mode の接続と `/times` の登録を確認する
+5. 本人が `/times search 言葉` を試し、投稿が取り込まれたか確認する
+6. HTTP でイベントを受ける場合だけ、Event Subscriptions と `/slack/events` の受信を確認する

@@ -16,7 +16,8 @@ from services.llm_service import LlmUnavailable
 def main(first_day: date) -> None:
     now = now_jst()
     handler = get_digest_handler()
-    first = handler.schedule.week(first_day)
+    monday = first_day - timedelta(days=first_day.weekday())
+    first = handler.schedule.week(monday)
     # 週の範囲より少し前から始まる休み明けのまとめと、返信先の親の投稿も拾えるよう、1 週間前から取り直す
     since = datetime.combine(first.start_at.date() - timedelta(days=7), time(), JST)
     print("取り込んだ投稿:", get_history_service().sync_history(get_settings().source_channel, since))

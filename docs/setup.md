@@ -41,11 +41,11 @@ Slack Bot は Discord Bot と似ている部分もあるが、最初に少しだ
 
 1. Slack App を作成する
 2. Bot Token Scope を設定する
-3. Event Subscriptions を有効化する
+3. Socket Mode をオンにし、アプリ用トークンを発行する
 4. Slash Commands を作る
 5. App をワークスペースにインストールする
 6. Bot を対象チャンネルに招待する
-7. ローカルサーバーを起動し、Slack からイベントを受ける
+7. ローカルサーバーを起動し、Bot から Slack につなぐ
 8. private channel で動作確認する
 9. 問題なければ `PRIVATE_TIMES_CHANNEL` に入れる
 
@@ -56,7 +56,6 @@ Slack Bot は Discord Bot と似ている部分もあるが、最初に少しだ
 * Slack ワークスペース管理画面にアクセスできること
 * Bot を追加したいワークスペースの権限
 * Python 3.11
-* ngrok または VPS 上の公開URL
 * JAPAN AI API Key
 * `.env` で環境変数を管理できる準備
 * リポジトリ直下の `.python-version` を使える Python バージョン管理ツール、または 3.11 系のローカル実行環境
@@ -126,14 +125,14 @@ Slack App 作成後、左側メニューにいろいろ並ぶ。
 * **Event Subscriptions**
 * **Slash Commands**
 * **App Home**
-* **Socket Mode** または Request URL 系設定
+* **Socket Mode**
 * **Install App**
 
 今回、最初に重点的に触るのは以下。
 
 1. Basic Information
 2. OAuth & Permissions
-3. Event Subscriptions
+3. Socket Mode
 4. Slash Commands
 5. Install App
 
@@ -158,7 +157,7 @@ Slack App 作成後、左側メニューにいろいろ並ぶ。
 
 * **Signing Secret**
 
-これは Slack から来たリクエストが本物かを検証するために使う。
+HTTP で受けるイベントの署名を確かめるために使う。イベントを受けない場合も起動に必要。
 
 ### 7.3 環境変数として保存するもの
 
@@ -174,6 +173,7 @@ JAPAN_AI_MODEL=...
 JAPAN_AI_FALLBACK_MODEL=...
 JAPAN_AI_CHAT_ENDPOINT=...
 SOURCE_CHANNEL=...
+OWNER_USER_IDS=...
 POST_TARGET_CHANNEL=...
 ```
 
@@ -197,32 +197,11 @@ POST_TARGET_CHANNEL=...
 
 ### 8.3 Bot Token Scopes に追加するもの
 
-今回の仕様上、最低限は次を設定する。
-
-#### コア機能用
-
-* `app_mentions:read`
-* `channels:history`
-* `chat:write`
-* `commands`
-* `links:read`
-* `reactions:write`
-
-#### 今後使う予定があるもの
-
-* `assistant:write`
-* `files:read`
-* `files:write`
-* `bookmarks:read`
-* `bookmarks:write`
-* `canvases:read`
-* `canvases:write`
-* `lists:read`
-* `lists:write`
-* `reminders:read`
-* `reminders:write`
-* `emoji:read`
-* `incoming-webhook`
+* `channels:history` で公開チャンネルの投稿を読む。非公開チャンネルを読むなら `groups:history` が必要。
+* `chat:write` で定時のまとめを投稿する。
+* `commands` で `/times` を使う。
+* Canvas を更新するなら `canvases:write` が必要。
+* HTTP で URL 投稿のイベントを受け、リアクションを付ける場合は `reactions:write` を追加する。
 
 ### 8.4 注意点
 
@@ -268,113 +247,17 @@ SLACK_BOT_TOKEN=replace-with-bot-token
 
 ---
 
-## 10. Event Subscriptions を設定する
+## 10. Socket Mode を設定する
 
-### 10.1 どこを見るか
+1. Slack アプリの **Socket Mode** をオンにする。
+2. **Basic Information** の **App-Level Tokens** で `connections:write` を付けたアプリ用トークンを発行する。
+3. `SLACK_APP_TOKEN` に設定する。Bot から Slack に接続するので、公開 URL は要らない。
 
-左メニューの **Event Subscriptions**
+## 11. Slash Commands に `/times` を登録する
 
-### 10.2 何をする場所か
-
-Slack からアプリへイベントを飛ばす設定を行う場所。
-
-例:
-
-* メッセージ投稿を受ける
-* Bot Mention を受ける
-* チャンネル参加イベントを受ける
-
-### 10.3 最初に必要なもの
-
-ここを有効化するには **Request URL** が必要になる。
-つまり、**Slack から見える公開URL** が必要。
-
-ローカル開発なら普通は以下のどちらか。
-
-* ngrok
-* VPS 上の一時デプロイ
-
-### 10.4 Request URL の例
-
-たとえば FastAPI + Slack Bolt で `/slack/events` を受けるなら、
-
-```text
-https://xxxx.ngrok-free.app/slack/events
-```
-
-のような URL を入れる。
-
-Slack が challenge を送り、URL 検証が成功すると有効化できる。
-
-運用で path prefix を切る場合の例:
-
-```text
-https://socket.slack-bot.riumu.net/times/slack/events
-```
-
-この場合は reverse proxy で `/times/` prefix を剥がし、アプリ側の `/slack/events` に流す。
-
-### 10.5 Subscribe to bot events に追加するもの
-
-最低限おすすめは以下。
-
-* `app_mention`
-* `member_joined_channel`
-* `message.channels`
-
-必要に応じて今後追加:
-
-* `link_shared` 系のイベントを使う場合は関連設定も検討
-* private channel を扱う場合は対象イベントの種類を見直す
-
-### 10.6 注意点
-
-`message.channels` は public channel 向け。
-private channel を本格的に読む場合、イベントの種類や Bot が実際に参加しているかを確認すること。
-
-また、**チャンネルに Bot が入っていないと履歴取得やイベント受信が期待通りにならない**ことがある。
-
----
-
-## 11. Slash Commands を設定する
-
-### 11.1 どこを見るか
-
-左メニューの **Slash Commands**
-
-### 11.2 何を設定するか
-
-例えば次のようなコマンドを作る。
-
-* `/times`
-
-最初は 1 コマンドに集約して、サブコマンドで分岐するのが楽。
-
-例:
-
-* `/times digest today`
-* `/times digest week`
-* `/times search 稟議`
-* `/times kidzuki`
-* `/times level 2`
-
-### 11.3 設定項目
-
-新しく Slash Command を作ると、通常以下を入れる。
-
-* Command: `/times`
-* Request URL: `https://<公開URL>/slack/commands/times`
-* Short Description: 何をするコマンドか
-* Usage Hint: 使い方
-
-path prefix を使う場合の例:
-
-* `https://socket.slack-bot.riumu.net/times/slack/commands/times`
-
-### 11.4 最初のおすすめ
-
-最初は `/times` だけ作り、引数を解釈して分岐させる。
-そうすると管理が楽。
+**Slash Commands** でコマンド名を `/times` にする。Request URL は不要。
+使えるのは `/times digest today`、`/times digest week`、`/times search 言葉`。
+入力した本人だけに、受付の返事と結果が順に届く。
 
 ---
 
@@ -397,54 +280,13 @@ v1 では必須ではないが、将来的に次の用途に使える。
 
 ---
 
-## 13. Socket Mode を使うかどうか
+## 13. HTTP でイベントを受ける場合だけの設定
 
-### 13.1 どこを見るか
+定時のまとめ、Canvas、`/times` には Event Subscriptions も外からの HTTP の入口も要らない。
+Socket Mode で処理するのは `/times` だけ。
 
-左メニューの **Socket Mode**
-
-### 13.2 ざっくり違い
-
-Slack Bot の受信方法は大きく次の2択がある。
-
-#### A. HTTP Request URL 方式
-
-* Slack から自分のサーバーに webhook で飛んでくる
-* 公開 URL が必要
-* FastAPI と相性が良い
-
-#### B. Socket Mode
-
-* Slack に対してアプリ側がソケット接続する
-* 公開 URL が不要なケースもある
-* `SLACK_APP_TOKEN` が必要
-
-### 13.3 今回どちらが良いか
-
-今回の構成だと、最終的に **VPS デプロイ予定**なので、
-**HTTP Request URL 方式** を第一候補にしてよい。
-
-ただし、最初にローカルだけで雑に動かしたい場合は Socket Mode も便利。
-
-### 13.4 Socket Mode を使う場合
-
-* Socket Mode を ON にする
-* App-Level Token を作る
-* 通常は `connections:write` 相当を持つ App Token を使う
-* `.env` に `SLACK_APP_TOKEN` を入れる
-
-```env
-SLACK_APP_TOKEN=replace-with-app-token
-```
-
-### 13.5 どちらを採用するか
-
-この Bot では、
-
-* 本番: HTTP Request URL 方式
-* 開発初期: 必要なら Socket Mode も可
-
-という整理でよい。
+URL の要約・`tag:`・入室のあいさつを使う場合だけ、Slack の Events が HTTP の `/slack/events` に届く構成を用意する。
+その場合は Event Subscriptions の Request URL で署名と challenge の確認を通し、投稿には `message.channels`（非公開なら `message.groups`）、参加には `member_joined_channel` を設定する。
 
 ---
 
@@ -522,6 +364,7 @@ JAPAN_AI_MODEL=...
 JAPAN_AI_FALLBACK_MODEL=...
 JAPAN_AI_CHAT_ENDPOINT=...
 SOURCE_CHANNEL=...
+OWNER_USER_IDS=...
 POST_TARGET_CHANNEL=...
 DAILY_DIGEST_CRON=30 18 * * *
 WEEKLY_DIGEST_CRON=0 19 * * FRI
@@ -531,48 +374,18 @@ DATABASE_PATH=data/times_butler.sqlite3
 
 補足:
 
-* `SLACK_APP_TOKEN` は Socket Mode を使わないなら不要な場合もある
+* `SLACK_APP_TOKEN` が空なら `/times` は動かない。定時の投稿は続く。
+* `OWNER_USER_IDS` に本人のユーザー ID を設定する。空なら設定したチャンネルの全員が `/times` を使える。
 * `DEFAULT_EXPLANATION_LEVEL` は URL 解説のわかりやすさ初期値
 
 ---
 
-## 17. 最初に動かす最小構成
+## 17. 動作確認
 
-Slack Bot 初学者なら、いきなり全部作らず次の順で確認すると安全。
-
-### Step 1
-
-* App を作る
-* Scope を追加する
-* インストールする
-* Bot を private channel に入れる
-
-### Step 2
-
-* `app_mention` を受ける
-* `@times-Butler test` に返事できるようにする
-
-### Step 3
-
-* `/times` コマンドを作る
-* `/times digest today` でダミー応答する
-
-### Step 4
-
-* `message.channels` を読めるようにする
-* URL を含む投稿を検知する
-* スレッド返信する
-
-### Step 5
-
-* SQLite に保存する
-* 検索できるようにする
-
-### Step 6
-
-* digest ジョブを回す
-
-この順番なら、問題が起きても原因の切り分けがしやすい。
+1. `uvicorn app:app --host 127.0.0.1 --port 8000` で起動する。
+2. 同じマシンで `curl http://127.0.0.1:8000/health` を実行し、`{"status":"ok"}` が返ることを確認する。
+3. 本人のアカウントで、設定したチャンネルのスレッド外から `/times search` を打つ。自分だけに使い方が見えることを確かめる。
+4. `/times search 設計` のように言葉を付け、受付の返事のあとに結果が届くことを確認する。
 
 ---
 
@@ -588,7 +401,7 @@ Slack Bot 初学者なら、いきなり全部作らず次の順で確認する�
 
 * `Install to Workspace` をもう一度行う
 
-### 18.2 イベントが来ない
+### 18.2 HTTP で受ける設定にしたイベントが来ない
 
 原因候補:
 
@@ -601,9 +414,9 @@ Slack Bot 初学者なら、いきなり全部作らず次の順で確認する�
 
 原因候補:
 
-* Request URL が間違っている
-* コマンド設定保存後の反映待ち
-* 署名検証失敗
+* Socket Mode がオフ、または `/times` が未登録
+* `SLACK_APP_TOKEN` が空、または `connections:write` が不足
+* 起動時に Socket Mode への接続が失敗した
 
 ### 18.4 private channel でうまく動かない
 
@@ -613,12 +426,13 @@ Slack Bot 初学者なら、いきなり全部作らず次の順で確認する�
 * イベント種別が想定と違う
 * チャンネルIDの取り違え
 
-### 18.5 Bot Token と Signing Secret を混同する
+### 18.5 トークンと Signing Secret を混同する
 
 役割は別。
 
 * `SLACK_BOT_TOKEN`: Slack API を呼ぶためのトークン
-* `SLACK_SIGNING_SECRET`: Slack から来たリクエスト検証用
+* `SLACK_APP_TOKEN` は Socket Mode の接続用
+* `SLACK_SIGNING_SECRET` は HTTP で受けるイベントの署名検証用
 * `JAPAN_AI_API_KEY`: JAPAN AI API の認証用キー
 
 ### 18.6 JAPAN AI API の実装前提
@@ -649,18 +463,11 @@ Slack Bot 初学者なら、いきなり全部作らず次の順で確認する�
 * [ ] Install to Workspace を実行した
 * [ ] Bot User OAuth Token を取得した
 
-### Event Subscriptions
+### Socket Mode と Slash Commands
 
-* [ ] Enable を ON にした
-* [ ] Request URL の challenge が通った
-* [ ] `app_mention` を追加した
-* [ ] `message.channels` を追加した
-* [ ] `member_joined_channel` を追加した
-
-### Slash Commands
-
-* [ ] `/times` を作成した
-* [ ] Request URL を設定した
+* [ ] Socket Mode をオンにした
+* [ ] `connections:write` 付きのアプリ用トークンを `SLACK_APP_TOKEN` に設定した
+* [ ] `/times` を登録した
 
 ### Slack 本体
 
@@ -670,67 +477,5 @@ Slack Bot 初学者なら、いきなり全部作らず次の順で確認する�
 ### ローカル / サーバー
 
 * [ ] `.env` がある
-* [ ] 公開 URL が有効
-* [ ] FastAPI / Bolt が起動している
-
----
-
-## 20. 初期実装のおすすめ進め方
-
-Slack Bot が初めてなら、最初は **「Slack 側設定が正しいかを確認するだけの最小Bot」** を作るのがよい。
-
-最初の成功条件はこれで十分。
-
-* `@times-Butler test` と言うと返事が来る
-* `/times` に返事が来る
-* URL を貼るとスレッド返信される
-
-ここまで通れば、あとは業務ロジックを積んでいける。
-
----
-
-## 21. 今回の最小セットアップ結論
-
-今回の times-Butler で最初に必要な Slack 側設定は次の通り。
-
-### 必須設定
-
-* App 作成
-* OAuth & Permissions
-* Bot Token Scopes 追加
-* Install to Workspace
-* Event Subscriptions 有効化
-* `/times` Slash Command 作成
-* Bot を private channel に招待
-
-### 先に入れておくと良い設定
-
-* `assistant:write`
-* `canvases:read`
-* `canvases:write`
-* `bookmarks:read`
-* `bookmarks:write`
-* `files:read`
-* `files:write`
-
-### 本番前の推奨流れ
-
-1. private channel で検証
-2. URL スレッド返信を確認
-3. digest の定期投稿を確認
-4. 検索を確認
-5. `PRIVATE_TIMES_CHANNEL` に移行
-
----
-
-## 22. 次に作るべきもの
-
-このドキュメントの次に用意すると良いのは以下。
-
-1. **ローカル実行用の最小 Python テンプレート**
-2. **`.env.example`**
-3. **Slack Bolt + FastAPI の最小コード**
-4. **SQLite の初期スキーマ**
-5. **`/times` コマンドの最小実装**
-
-この順で進めると、Slack 側設定とコード側設定を切り分けながら進めやすい。
+* [ ] `/health` で起動を確認した
+* [ ] `/times search` で使い方が返った

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from models.digest import DigestResult
 from repositories.digest_repository import DigestRepository
 from repositories.message_repository import MessageRepository
-from services.digest_schedule import DigestPeriod
+from services.business_calendar import JST
+from services.digest_schedule import DigestPeriod, day_label
 from services.llm_service import LlmService
 
 
@@ -25,6 +26,22 @@ class DigestService:
         stored = self.digest_repository.get(period.key)
         if stored:
             return stored
+        digest = self._generate(period)
+        if digest and period.end_at <= now:
+            self.digest_repository.save(digest_key=period.key, digest=digest)
+        return digest
+
+    def build_manual(self, span: str, now: datetime) -> str | None:
+        """手動のまとめは定時の記録を読まず、保存もしない。"""
+        today = now.astimezone(JST).date()
+        if span == "week":
+            monday = today - timedelta(days=today.weekday())
+            period = DigestPeriod("week", f"{day_label(monday)}から今まで", datetime.combine(monday, time(), JST), now)
+        else:
+            period = DigestPeriod("day", day_label(today), datetime.combine(today, time(), JST), now)
+        return self._format_post(self._generate(period))
+
+    def _generate(self, period: DigestPeriod) -> DigestResult | None:
         messages = self.message_repository.list_messages_between(start_at=period.start_at, end_at=period.end_at)
         if not any(self.llm_service.is_owner(message.user_id) for message in messages):
             return None
@@ -33,13 +50,13 @@ class DigestService:
             for message in messages
             if message.thread_ts and message.thread_ts != message.message_ts
         }
-        digest = self.llm_service.build_digest(period=period, messages=messages, parents=parents)
-        if period.end_at <= now:
-            self.digest_repository.save(digest_key=period.key, digest=digest)
-        return digest
+        return self.llm_service.build_digest(period=period, messages=messages, parents=parents)
 
     def build_post(self, period: DigestPeriod, now: datetime) -> str | None:
-        digest = self.build(period, now)
+        return self._format_post(self.build(period, now))
+
+    @staticmethod
+    def _format_post(digest: DigestResult | None) -> str | None:
         if not digest:
             return None
         return "\n".join([f"*{digest.period_label}のまとめ*", digest.headline, *(f"• {item}" for item in digest.items)])

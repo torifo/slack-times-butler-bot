@@ -52,13 +52,14 @@ def post_digest(
         body = build(current)
     except LlmUnavailable:
         # 失敗の知らせは、設定で先頭に書いたチャンネルにだけ出す
-        body = f"{current:%m/%d %H:%M} のまとめを作れませんでした。AI の呼び出しがすべて失敗しています。"
+        body = f"{current:%m/%d %H:%M} のまとめを作れませんでした。AI から返事がありませんでした"
         post_channels = post_channels[:1]
     if not body:
         return f"no posts to digest: {current.isoformat()}"
     for channel in post_channels:
         try:
             slack_service.post_message(channel=channel, text=body)
-        except SlackApiError as error:
-            logger.error("digest was not posted to %s: %s", channel, error.response.get("error"))
+        except (SlackApiError, OSError) as error:
+            reason = error.response.get("error") if isinstance(error, SlackApiError) else type(error).__name__
+            logger.error("digest was not posted to %s: %s", channel, reason)
     return body

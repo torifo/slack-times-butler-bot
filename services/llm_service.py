@@ -7,10 +7,7 @@ import re
 from collections.abc import Callable
 from typing import TypeVar
 
-try:
-    import httpx
-except ModuleNotFoundError:  # pragma: no cover
-    httpx = None
+import httpx
 
 from models.digest import DigestResult
 from models.message import MessageRecord
@@ -106,8 +103,6 @@ class LlmService:
 
     def _complete(self, task: str, system_prompt: str, prompt: str, parse: Callable[[str], T | None]) -> T | None:
         """JAPAN AI の 2 つのモデル、最後の控えの llm-gateway の順に頼み、最初に使える返事を返す。"""
-        if httpx is None:
-            return None
         settings = self.settings
         calls: list[tuple[str, Callable[[], str]]] = []
         if settings.japan_ai_api_key:
@@ -182,7 +177,7 @@ class LlmService:
         return "\n".join(lines)
 
     def _who(self, user_id: str) -> str:
-        return "本人" if user_id in self.owner_ids else "ほかの人"
+        return "本人" if self.is_owner(user_id) else "ほかの人"
 
     def _plain(self, text: str) -> str:
         """Slack の記法をほどく。人の名前は渡さない。"""
@@ -194,8 +189,10 @@ class LlmService:
     def _parse_digest(text: str, label: str, owned: set[int], limit: int) -> DigestResult | None:
         data = json.loads(text[text.index("{") : text.rindex("}") + 1])
         # 本人の投稿にもとづくと示せない行は、作り話かもしれないため載せない
-        texts = [data["headline"], *(item["text"] for item in data.get("items") or [] if owned & set(item["posts"]))]
-        headline, *items = [" ".join(str(text).split()).removesuffix("。") for text in texts]
+        texts = [data["headline"], *(item["text"] for item in data.get("items") or [] if owned & {int(number) for number in item["posts"] if str(number).isdigit()})]
+        if not all(isinstance(text, str) for text in texts):
+            return None
+        headline, *items = [" ".join(text.split()).removesuffix("。") for text in texts]
         if not headline:
             return None
         return DigestResult(period_label=label, headline=headline, items=[item for item in items if item][:limit])

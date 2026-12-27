@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import logging
+
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI
+from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from dependencies import get_digest_handler, get_history_service, get_settings, get_slack_service
+from handlers.times_command import create_bolt_app
 from jobs.daily_digest_job import run_daily_digest, run_offday_digest
 from jobs.weekly_digest_job import run_weekly_digest
-from routes.commands import router as commands_router
 from routes.events import router as events_router
 from routes.health import router as health_router
 from services.digest_schedule import cron_time
 from settings import split_ids
+
+logger = logging.getLogger(__name__)
 
 
 def create_app() -> FastAPI:
@@ -20,12 +25,13 @@ def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name, docs_url=None, redoc_url=None, openapi_url=None)
     app.include_router(health_router)
     app.include_router(events_router)
-    app.include_router(commands_router)
 
     scheduler = BackgroundScheduler(timezone="Asia/Tokyo")
+    socket_handler: SocketModeHandler | None = None
 
     @app.on_event("startup")
     def startup() -> None:
+        nonlocal socket_handler
         history_service = get_history_service()
         if settings.source_channel:
             history_service.sync_history(channel=settings.source_channel)
@@ -56,8 +62,21 @@ def create_app() -> FastAPI:
         if not scheduler.running:
             scheduler.start()
 
+        if settings.slack_app_token.strip():
+            try:
+                bolt = create_bolt_app(settings.slack_bot_token)
+                socket_handler = SocketModeHandler(bolt, settings.slack_app_token)
+                socket_handler.connect()
+            except Exception as error:
+                logger.error("/times に接続できませんでした（%s）。定時の投稿は続けます", type(error).__name__)
+                if socket_handler:
+                    socket_handler.close()
+                    socket_handler = None
+
     @app.on_event("shutdown")
     def shutdown() -> None:
+        if socket_handler:
+            socket_handler.close()
         if scheduler.running:
             scheduler.shutdown(wait=False)
 

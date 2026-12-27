@@ -8,7 +8,6 @@ from slack_sdk.signature import SignatureVerifier
 from handlers.digest_handler import DigestHandler
 from repositories.digest_repository import DigestRepository
 from repositories.message_repository import MessageRepository
-from repositories.settings_repository import SettingsRepository
 from repositories.tag_repository import TagRepository
 from repositories.url_summary_repository import UrlSummaryRepository
 from services.digest_schedule import DigestSchedule, cron_time
@@ -63,13 +62,6 @@ def get_url_summary_repository() -> UrlSummaryRepository:
 @lru_cache(maxsize=1)
 def get_tag_repository() -> TagRepository:
     repository = TagRepository(get_settings().database_path)
-    repository.initialize()
-    return repository
-
-
-@lru_cache(maxsize=1)
-def get_settings_repository() -> SettingsRepository:
-    repository = SettingsRepository(get_settings().database_path)
     repository.initialize()
     return repository
 

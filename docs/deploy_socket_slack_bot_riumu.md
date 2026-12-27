@@ -4,14 +4,8 @@
 
 ## 1. 今回の前提
 
-このプロジェクトは Socket Mode ではなく、HTTP Request URL 方式で運用する。
-
-そのため Slack に設定する URL は次のとおり。
-
-* Event Subscriptions:
-  `https://socket.slack-bot.riumu.net/times/slack/events`
-* Slash Command `/times`:
-  `https://socket.slack-bot.riumu.net/times/slack/commands/times`
+`/times` は Socket Mode で Bot から Slack につなぐ。定時の投稿と Canvas の更新も外向きの通信だけで動く。
+外からの HTTP の入口は不要。以下のドメイン、DNS、リバースプロキシの設定は、Slack の Events を HTTP で受ける場合だけ使う。
 
 ## 2. パス設計
 
@@ -31,7 +25,6 @@
 `times-Butler` の FastAPI 側パスは次で固定。
 
 * `/slack/events`
-* `/slack/commands/times`
 * `/health`
 
 そのため reverse proxy 側で `/times/` prefix を剥がしてアプリへ流す。
@@ -92,28 +85,16 @@ curl -s -X POST http://127.0.0.1:8000/slack/events        # {"detail":"Unauthori
 
 ## 6. Slack 側で必要な設定
 
-### 6.1 Socket Mode
+### 6.1 Socket Mode と Slash Commands
 
-* `OFF`
+* Socket Mode をオンにする
+* `connections:write` の付いたアプリ用トークンを発行し、`SLACK_APP_TOKEN` に設定する
+* Slash Commands に `/times` を登録する。Request URL は不要
 
-### 6.2 Event Subscriptions
+### 6.2 Event Subscriptions（HTTP でイベントを受ける場合だけ）
 
-* `ON`
-* Request URL:
-  `https://socket.slack-bot.riumu.net/times/slack/events`
-
-### 6.3 Subscribe to bot events
-
-private channel 検証を前提に、まず見直す候補:
-
-* `member_joined_channel`
-* private channel 用の message event
-
-### 6.4 Slash Commands
-
-* `/times`
-* Request URL:
-  `https://socket.slack-bot.riumu.net/times/slack/commands/times`
+URL の要約・`tag:`・入室のあいさつには `/slack/events` への HTTP 配信が必要。
+`/times` 用の Socket Mode はこれらのイベントを処理しない。
 
 ## 7. まず入れる scope の方針
 
@@ -135,6 +116,8 @@ private channel 検証を前提に、まず見直す候補:
 ```env
 SLACK_SIGNING_SECRET=...
 SLACK_BOT_TOKEN=...
+SLACK_APP_TOKEN=...
+OWNER_USER_IDS=...
 JAPAN_AI_API_KEY=...
 SOURCE_CHANNEL=...
 POST_TARGET_CHANNEL=...
@@ -143,7 +126,7 @@ DATABASE_PATH=data/times_butler.sqlite3
 
 補足:
 
-* `SLACK_APP_TOKEN` は現構成では不要
+* `SLACK_APP_TOKEN` が空なら `/times` は動かない。`OWNER_USER_IDS` が空なら、設定したチャンネルの全員が使える
 * `PUBLIC_BASE_URL` のような環境変数は現実装では不要
 
 ## 9. ローカルと本番の違い
@@ -151,18 +134,9 @@ DATABASE_PATH=data/times_butler.sqlite3
 ローカル:
 
 * `uvicorn app:app --host 127.0.0.1 --port 8000`
-* Slack 実機疎通はできない
 
 本番:
 
-* same app を systemd で常駐
-* reverse proxy 経由で Slack から到達可能
+* 同じアプリを systemd で常駐させる
 
-## 10. 今回の結論
-
-今回の `socket.slack-bot.riumu.net` 方針では、アプリ側の大きな設計変更は不要。
-必要なのは次の 3 点。
-
-1. DNS を VPS に向ける
-2. reverse proxy で `/times/` を `127.0.0.1:8000/` へ流す
-3. Slack に `https://socket.slack-bot.riumu.net/times/...` を設定する
+どちらも `/times` は Bot から Slack に接続する。`/health` と、設定したチャンネルでの `/times search` で動作を確認する。

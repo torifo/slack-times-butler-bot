@@ -1,3 +1,4 @@
+> 作り始めたころの記録。いまの動きは [README](../README.md) を見る。
 # times-Butler デバッグ状況メモ
 
 `docs/debug_checklist.md` に沿って、ローカルで確認できる範囲を実施した結果をまとめる。

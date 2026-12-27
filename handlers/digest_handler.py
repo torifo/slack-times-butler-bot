@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from services.business_calendar import is_business_day
-from services.digest_schedule import ONE_DAY, DigestSchedule
+from services.digest_schedule import DigestSchedule
 from services.digest_service import DigestService
 from services.llm_service import LlmUnavailable
 
@@ -16,12 +15,7 @@ class DigestHandler:
         self.schedule = schedule
 
     def build_daily(self, base_time: datetime) -> str | None:
-        day = base_time.date()
-        if is_business_day(day):
-            return self.digest_service.build_post(self.schedule.day(day), base_time)
-        while not is_business_day(day):
-            day += ONE_DAY
-        return self.digest_service.build_post(self.schedule.offdays(day), base_time)
+        return self.digest_service.build_post(self.schedule.day(base_time.date()), base_time)
 
     def build_offdays(self, base_time: datetime) -> str | None:
         return self.digest_service.build_post(self.schedule.offdays(base_time.date()), base_time)

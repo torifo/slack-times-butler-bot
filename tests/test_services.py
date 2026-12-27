@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import UTC, date, datetime, time, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 import httpx
 
 from handlers.tag_handler import TagHandler
 from handlers.digest_handler import DigestHandler
+from jobs import backfill
 from jobs.daily_digest_job import run_daily_digest, run_offday_digest
 from jobs.weekly_digest_job import run_weekly_digest
 from models.digest import DigestResult
@@ -26,7 +29,7 @@ from services.history_service import HistoryService
 from services.kidzuki_service import KidzukiService
 from services.llm_service import LlmService, LlmUnavailable
 from services.search_service import SearchService
-from services.slack_service import SlackService
+from services.slack_service import SlackApiError, SlackService
 from services.tag_service import TagService
 from services.url_summary_service import UrlSummaryService
 from settings import Settings
@@ -83,11 +86,6 @@ def payload(at: datetime, text: str, **extra) -> dict:
     return {"ts": f"{at.timestamp():.6f}", "text": text, "user": "U1", **extra}
 
 
-def seed_message(repository: MessageRepository, message: MessageRecord) -> None:
-    repository.initialize()
-    repository.upsert_message(message)
-
-
 class ServicesTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = TemporaryDirectory()
@@ -103,89 +101,49 @@ class ServicesTestCase(unittest.TestCase):
             OWNER_USER_IDS="U1",
         )
 
-    def test_search_service_filters_keyword_and_tag(self) -> None:
-        repository = MessageRepository(self.database_path)
-        seed_message(
-            repository,
-            MessageRecord(
-                message_ts="1.0",
-                thread_ts=None,
-                channel_id="C1",
-                user_id="U1",
-                text="Python API の学びを整理した",
-                normalized_text="python api の学びを整理した",
-                permalink="https://example.com/1",
-                has_url=False,
-                extracted_urls=[],
-                created_at=datetime(2026, 4, 15, 10, 0, 0),
-                tags=["技術"],
-                kidzuki_flag=True,
-            ),
-        )
-        seed_message(
-            repository,
-            MessageRecord(
-                message_ts="2.0",
-                thread_ts=None,
-                channel_id="C1",
-                user_id="U1",
-                text="営業フロー改善のメモ",
-                normalized_text="営業フロー改善のメモ",
-                permalink="https://example.com/2",
-                has_url=False,
-                extracted_urls=[],
-                created_at=datetime(2026, 4, 15, 11, 0, 0),
-                tags=["業務改善"],
-                kidzuki_flag=False,
-            ),
-        )
+    def test_search_shows_the_japanese_date_and_shortens_long_posts(self) -> None:
+        _, _, history, _, messages = self.make_butler([])
+        post = payload(jst(12, 27, 1), "設計\n" + "例" * 58)
+        history.upsert_payload("C-src", post)
+        service = SearchService(messages)
+        line = f"12/27（日） 設計 {'例' * 57}… <https://example.com/{post['ts']}|開く>"
+        self.assertEqual("1 件見つかりました\n• " + line, service.search("設計", jst(12, 27, 8)))
+        self.assertIn("2026/" + line, service.search("設計", datetime(2027, 1, 1, tzinfo=JST)))
 
-        service = SearchService(repository)
-        results = service.search(query="Python", tags=["技術"])
-
-        self.assertEqual(1, len(results))
-        self.assertEqual("1.0", results[0].message_ts)
-
-    def test_search_service_can_collect_may_business_day_messages(self) -> None:
-        repository = MessageRepository(self.database_path)
-        for message_ts, text, created_at in (
-            ("1.0", "5月1日の平日データ", datetime(2026, 5, 1, 9, 0, tzinfo=UTC)),
-            ("2.0", "5月3日の休日データ", datetime(2026, 5, 3, 9, 0, tzinfo=UTC)),
-            ("3.0", "5月6日の祝日データ", datetime(2026, 5, 6, 9, 0, tzinfo=UTC)),
-            ("4.0", "5月7日の平日データ", datetime(2026, 5, 7, 9, 0, tzinfo=UTC)),
-            ("5.0", "6月1日の月跨ぎデータ", datetime(2026, 6, 1, 9, 0, tzinfo=UTC)),
+    def test_search_does_not_cut_a_link_or_a_mention_in_the_middle(self) -> None:
+        url = "example.com/" + "b" * 60
+        for text, expected in (
+            (f"設計は <https://example.com/a|この記事> と <https://{url}> を見た", "設計は この記事 と （リンク） を見た"),
+            (f"<https://{url}|{url}> <https://{url}|https://{url}> 設計", "（リンク） （リンク） 設計"),
+            (f"設計 {'例' * 54} <@U12345678> と話した", f"設計 {'例' * 54} …"),
         ):
-            seed_message(
-                repository,
-                MessageRecord(
-                    message_ts=message_ts,
-                    thread_ts=None,
-                    channel_id="C1",
-                    user_id="U1",
-                    text=text,
-                    normalized_text=text,
-                    permalink=f"https://example.com/{message_ts}",
-                    has_url=False,
-                    extracted_urls=[],
-                    created_at=created_at,
-                    tags=[],
-                    kidzuki_flag=False,
-                ),
-            )
+            with self.subTest(text=text):
+                _, _, history, _, messages = self.make_butler([])
+                history.upsert_payload("C-src", payload(jst(12, 27, 9), text))
+                line = SearchService(messages).search("設計", jst(12, 27, 10)).splitlines()[1]
+                self.assertTrue(line.startswith(f"• 12/27（日） {expected} <https://example.com/"), line)
 
-        service = SearchService(repository)
-        may_results = service.search(
-            query="",
-            start_date=datetime(2026, 5, 1, 0, 0, tzinfo=UTC),
-            end_date=datetime(2026, 6, 1, 0, 0, tzinfo=UTC),
-            limit=10,
-        )
+    def test_search_matches_percent_and_underscore_literally(self) -> None:
+        _, _, history, _, messages = self.make_butler([])
+        for hour, text in enumerate(("API 50%", "API_KEY", "API", "50%")):
+            history.upsert_payload("C-src", payload(jst(12, 27, hour), text))
+        for symbol, expected in (("%", "API 50%"), ("_", "API_KEY")):
+            self.assertEqual([expected], [m.text for m in messages.search_messages(["api", symbol])])
 
-        may_business_day_results = [
-            message for message in may_results if is_business_day(message.created_at.astimezone(ZoneInfo("Asia/Tokyo")).date())
-        ]
-
-        self.assertEqual(["4.0", "1.0"], [message.message_ts for message in may_business_day_results])
+    def test_search_reports_truncation_only_after_ten(self) -> None:
+        _, _, history, _, messages = self.make_butler([])
+        service = SearchService(messages)
+        now = jst(12, 27, 12)
+        self.assertEqual("見つかりませんでした", service.search("投稿", now))
+        for hour in range(10):
+            history.upsert_payload("C-src", payload(now.replace(hour=hour), f"投稿{hour}"))
+        self.assertTrue(service.search("投稿", now).startswith("10 件見つかりました\n"))
+        history.upsert_payload("C-src", payload(now, "投稿10"))
+        lines = service.search("投稿", now).splitlines()
+        self.assertEqual("新しいものから 10 件を出しています", lines[0])
+        self.assertEqual(11, len(lines))
+        self.assertIn("投稿10", lines[1])
+        self.assertIn("投稿1 ", lines[-1])
 
     def test_tag_handler_applies_thread_instruction(self) -> None:
         repository = MessageRepository(self.database_path)
@@ -230,8 +188,13 @@ class ServicesTestCase(unittest.TestCase):
         self.assertTrue(is_last_business_day_of_week(date(2026, 5, 8)))
         self.assertFalse(is_last_business_day_of_week(date(2026, 5, 7)))
         self.assertTrue(is_last_business_day_of_week(date(2026, 5, 1)))
-        self.assertTrue(is_last_business_day_of_week(date(2026, 12, 31)))
-        self.assertFalse(is_last_business_day_of_week(date(2027, 1, 1)))
+        # 会社の年末年始の休み（12/31〜1/3）
+        self.assertTrue(is_last_business_day_of_week(date(2026, 12, 30)))
+        self.assertFalse(is_business_day(date(2026, 12, 31)))
+        self.assertTrue(is_business_day(date(2027, 1, 4)))
+        year_end = DigestSchedule(time(18, 30), time(9, 0), time(19, 0)).offdays(date(2027, 1, 4))
+        self.assertEqual("12/31（木）〜1/3（日）", year_end.label)
+        self.assertEqual((jst(12, 30, 18, 30), 9), (year_end.start_at, year_end.end_at.hour))
         self.assertTrue(is_last_business_day_of_week(date(2026, 9, 18)))
         self.assertFalse(is_last_business_day_of_week(date(2026, 9, 21)))
         self.assertFalse(is_last_business_day_of_week(date(2026, 9, 22)))
@@ -301,6 +264,30 @@ class ServicesTestCase(unittest.TestCase):
             [text for channel, text in slack.posts if channel == "C-times"],
         )
 
+    def test_weekly_post_timeout_does_not_stop_other_channel_or_canvas(self) -> None:
+        slack, _, history, handler, _ = self.make_butler([])
+        history.upsert_payload("C-src", payload(jst(12, 22, 12), "火曜"))
+        with (
+            patch("jobs.weekly_digest_job.now_jst", return_value=jst(12, 25, 19)),
+            patch.object(slack, "post_message", side_effect=[TimeoutError(), None]) as post,
+            self.assertLogs("jobs.daily_digest_job", level="ERROR"),
+        ):
+            run_weekly_digest(handler, history, slack, "C-src", ["C1", "C2"], "F1")
+        self.assertEqual(["C1", "C2"], [call.kwargs["channel"] for call in post.call_args_list])
+        self.assertIn("火曜", slack.canvas)
+
+    def test_backfill_starts_in_the_week_of_the_given_sunday(self) -> None:
+        slack, _, history, handler, _ = self.make_butler([payload(jst(12, 21, 12), "月曜")])
+        slack.now = jst(12, 27, 12)
+        with (
+            patch.object(backfill, "now_jst", return_value=slack.now),
+            patch.object(backfill, "get_digest_handler", return_value=handler),
+            patch.object(backfill, "get_history_service", return_value=history),
+            patch.object(backfill, "get_settings", return_value=self.make_settings()),
+        ):
+            backfill.main(slack.now.date())
+        self.assertIsNotNone(handler.digest_service.digest_repository.get("week:2026-12-25"))
+
     def test_weekend_is_posted_on_monday_morning(self) -> None:
         slack, _llm, history, handler, _messages = self.make_butler(
             [payload(jst(12, 25, 22), "金曜の夜"), payload(jst(12, 26, 11), "土曜"), payload(jst(12, 28, 10), "月曜の朝")]
@@ -330,8 +317,8 @@ class ServicesTestCase(unittest.TestCase):
         llm.broken = False
         self.run_jobs(slack, history, handler, date(2026, 12, 22), date(2026, 12, 25))
 
-        failures = [channel for channel, text in slack.posts if "作れませんでした" in text]
-        self.assertEqual(["C-lock"], failures)
+        failures = [(channel, text) for channel, text in slack.posts if "作れませんでした" in text]
+        self.assertEqual([("C-lock", "12/21 18:30 のまとめを作れませんでした。AI から返事がありませんでした")], failures)
         self.assertLess(slack.canvas.index("## 2026年12月21日の週"), slack.canvas.index("## 2026年12月14日の週"))
         self.assertIn("### 12/21（月）\n\n**見出し**\n\n- 失敗した日\n", slack.canvas)
         self.assertIn("- 前の週", slack.canvas)
@@ -384,6 +371,52 @@ class ServicesTestCase(unittest.TestCase):
         self.assertEqual(["項目"], digests.get("day:2026-12-21").items)
 
     # --- 取り込み ---
+
+    def test_second_sync_waits_until_the_first_deletes_missing_posts(self) -> None:
+        slack, _, history, _, messages = self.make_butler([payload(jst(12, 21, 10), "最初")])
+        slack.now = jst(12, 21, 12)
+        since = jst(12, 21, 0)
+        deleting, resume, fetched = Event(), Event(), Event()
+        delete = messages.delete_missing
+
+        def pause(**kwargs):
+            deleting.set()
+            resume.wait(3)
+            return delete(**kwargs)
+
+        with ThreadPoolExecutor(2) as pool, patch.object(messages, "delete_missing", pause):
+            first = pool.submit(history.sync_history, "C-src", since)
+            self.assertTrue(deleting.wait(2))
+            slack.payloads.append(payload(jst(12, 21, 11), "追加"))
+            fetch = slack.fetch_channel_history
+
+            def second_fetch(**kwargs):
+                fetched.set()
+                return fetch(**kwargs)
+
+            with patch.object(slack, "fetch_channel_history", second_fetch):
+                second = pool.submit(history.sync_history, "C-src", since)
+                try:
+                    self.assertFalse(fetched.wait(0.1))
+                finally:
+                    resume.set()
+                self.assertEqual((1, 2), (first.result(), second.result()))
+        self.assertEqual(1, len(messages.search_messages(["追加"])))
+
+    def test_sync_retries_only_missing_permalinks(self) -> None:
+        slack, _, history, _, messages = self.make_butler(
+            [payload(jst(12, 21, 10), "最初"), payload(jst(12, 21, 11), "次")]
+        )
+        slack.now = jst(12, 21, 12)
+        failure = SlackApiError("error", {"error": "not_found"})
+        with patch.object(slack, "get_permalink", side_effect=[failure, "link2", "link1"]) as link:
+            self.assertEqual(2, history.sync_history("C-src", jst(12, 21, 0)))
+            self.assertEqual("1 件見つかりました\n• 12/21（月） 最初", SearchService(messages).search("最初", slack.now))
+            history.sync_history("C-src", jst(12, 21, 0))
+            history.sync_history("C-src", jst(12, 21, 0))
+            self.assertEqual(3, link.call_count)
+        self.assertEqual("link1", messages.search_messages(["最初"])[0].permalink)
+        self.assertEqual("link2", messages.search_messages(["次"])[0].permalink)
 
     def test_sync_reads_quotes_and_skips_bots(self) -> None:
         shared = {"is_share": True, "author_id": "U2", "text": "転送の本文"}
@@ -487,10 +520,15 @@ class ServicesTestCase(unittest.TestCase):
         self.assertIsNone(digest)
         self.assertEqual(["first", "second", "claude"], asked)
 
+    def test_null_headline_falls_back_to_the_next_model(self) -> None:
+        digest, asked = self.ask({"first": '{"headline":null,"items":[]}', "second": '{"headline":"見出し"}'})
+        self.assertEqual(["first", "second"], asked)
+        self.assertEqual("見出し", digest.headline)
+
     def test_lines_without_a_post_by_the_owner_are_dropped(self) -> None:
         answer = {
             "headline": "見出し",
-            "items": [{"text": "本人の\n話。", "posts": [1]}, {"text": "ほかの人の話", "posts": [2]}, {"text": "作り話", "posts": [9]}],
+            "items": [{"text": "本人の\n話。", "posts": ["1", None, "#2"]}, {"text": "ほかの人の話", "posts": [2]}, {"text": "作り話", "posts": [9]}],
         }
         digest, _asked = self.ask({"first": "```json\n" + json.dumps(answer, ensure_ascii=False) + "\n```"})
 
