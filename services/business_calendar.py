@@ -11,8 +11,12 @@ def now_jst() -> datetime:
     return datetime.now(tz=JST)
 
 
+# shortcut: 会社の年末年始の休みを、毎年 12/31〜1/3 とみなす。違う年が出たら設定に出す
+YEAR_END_CLOSURE = {(12, 31), (1, 1), (1, 2), (1, 3)}
+
+
 def is_business_day(day: date) -> bool:
-    if day.weekday() >= 5:
+    if day.weekday() >= 5 or (day.month, day.day) in YEAR_END_CLOSURE:
         return False
     return day not in japanese_holidays(day.year)
 
