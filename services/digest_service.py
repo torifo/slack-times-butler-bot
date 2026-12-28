@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+import re
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 
@@ -86,5 +88,12 @@ class DigestService:
         # Canvas の Markdown は、空の行を挟まないと次の行と 1 つの段落につながる
         block = [f"**{digest.headline}**", ""]
         if digest.items:
-            block += [*(f"- {item}" for item in digest.items), ""]
+            # 行の後ろのリンクは Slack の記法で保存してあるため、Canvas の Markdown に直す
+            items = (re.sub(r"<(https?://[^|<>]+)\|([^<>]+)>", DigestService._markdown_link, item) for item in digest.items)
+            block += [*(f"- {item}" for item in items), ""]
         return block
+
+    @staticmethod
+    def _markdown_link(link: re.Match[str]) -> str:
+        url = html.unescape(link[1]).replace("(", "%28").replace(")", "%29")
+        return f"[{link[2]}]({url})"

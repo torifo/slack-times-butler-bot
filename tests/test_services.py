@@ -31,6 +31,7 @@ from services.llm_service import LlmService, LlmUnavailable
 from services.search_service import SearchService
 from services.slack_service import SlackApiError, SlackService
 from services.tag_service import TagService
+from services.text_utils import extract_urls
 from services.url_summary_service import UrlSummaryService
 from settings import Settings
 from zoneinfo import ZoneInfo
@@ -419,7 +420,7 @@ class ServicesTestCase(unittest.TestCase):
         self.assertEqual("link2", messages.search_messages(["次"])[0].permalink)
 
     def test_sync_reads_quotes_and_skips_bots(self) -> None:
-        shared = {"is_share": True, "author_id": "U2", "text": "転送の本文"}
+        shared = {"is_share": True, "author_id": "U2", "text": "転送の本文", "from_url": "https://a.slack.com/archives/C1/p1"}
         link = {"title": "記事の題", "text": "記事の説明"}
         slack, _llm, history, _handler, messages = self.make_butler(
             [
@@ -435,7 +436,11 @@ class ServicesTestCase(unittest.TestCase):
         saved = messages.list_messages_between(jst(12, 22, 0), jst(12, 23, 0))
         self.assertEqual(["ふつうの投稿", ""], [message.text for message in saved])
         self.assertEqual(
-            [{"author": "U2", "text": "転送の本文"}, {"author": "", "text": "記事の題 記事の説明"}], saved[1].quotes
+            [
+                {"author": "U2", "text": "転送の本文", "url": "https://a.slack.com/archives/C1/p1"},
+                {"author": "", "text": "記事の題 記事の説明", "url": ""},
+            ],
+            saved[1].quotes,
         )
         self.assertEqual(1, saved[1].image_count)
 
@@ -533,6 +538,25 @@ class ServicesTestCase(unittest.TestCase):
         digest, _asked = self.ask({"first": "```json\n" + json.dumps(answer, ensure_ascii=False) + "\n```"})
 
         self.assertEqual(["本人の 話"], digest.items)
+
+    def test_lines_end_with_the_links_of_their_posts(self) -> None:
+        slack_url = "https://a.slack.com/archives/C1/p1?thread_ts=1.2&amp;cid=C1"
+        article = "https://www.example.com/a_(b)"
+        messages = [
+            self.record("1.0", "U1", "x", extracted_urls=extract_urls(f"<{slack_url}|{slack_url}> <{article}|記事>")),
+            self.record("2.0", "U1", "y", quotes=[{"author": "U2", "text": "転送", "url": "https://b.slack.com/p2"}, {"author": "", "text": "前の形"}]),
+            self.record("3.0", "U2", "z", extracted_urls=["https://example.org/others"]),
+        ]
+        answer = {"headline": "見出し", "items": [{"text": "話 1。", "posts": [1, 3]}, {"text": "話 2", "posts": [2]}]}
+        digest, _asked = self.ask({"first": json.dumps(answer, ensure_ascii=False)}, messages)
+
+        self.assertEqual(
+            [f"話 1 <{slack_url}|元の投稿> <{article}|example.com>", "話 2 <https://b.slack.com/p2|元の投稿>"], digest.items
+        )
+        self.assertEqual(
+            "- 話 1 [元の投稿](https://a.slack.com/archives/C1/p1?thread_ts=1.2&cid=C1) [example.com](https://www.example.com/a_%28b%29)",
+            DigestService._canvas_block(digest)[2],
+        )
 
     def test_prompt_tells_who_wrote_what_without_names(self) -> None:
         self.ask(

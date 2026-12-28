@@ -97,7 +97,8 @@ class HistoryService:
             parts = [item.get("text")] if shared else [item.get("title"), item.get("text")]
             text = " ".join(" ".join(str(part) for part in parts if part).split()) or str(item.get("fallback") or "")
             if text:
-                quotes.append({"author": str(item.get("author_id") or "unknown") if shared else "", "text": text[:QUOTE_LIMIT]})
+                author = str(item.get("author_id") or "unknown") if shared else ""
+                quotes.append({"author": author, "text": text[:QUOTE_LIMIT], "url": str(item.get("from_url") or "")})
         return quotes
 
     def _resolve_created_at(self, payload: dict[str, object], message_ts: str) -> datetime:

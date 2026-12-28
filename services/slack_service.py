@@ -41,7 +41,7 @@ class SlackService:
         if not self.client or not channel:
             return
         # 投稿や LLM の文に混ざった <!channel> などで、チャンネル全体に通知を飛ばさない
-        kwargs: dict[str, Any] = {"channel": channel, "text": text.replace("<!", "&lt;!")}
+        kwargs: dict[str, Any] = {"channel": channel, "text": text.replace("<!", "&lt;!"), "unfurl_links": False, "unfurl_media": False}
         if thread_ts:
             kwargs["thread_ts"] = thread_ts
         self.client.chat_postMessage(**kwargs)

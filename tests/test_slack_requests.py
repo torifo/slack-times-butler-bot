@@ -301,6 +301,8 @@ class SlackPostTestCase(unittest.TestCase):
         service.post_message(channel=SOURCE, text="<!channel> <!here> <!subteam^S1> <@U1> さん")
 
         self.assertEqual("&lt;!channel> &lt;!here> &lt;!subteam^S1> <@U1> さん", sent[0]["text"])
+        # まとめに付けたリンクの中身を、投稿の下に広げない
+        self.assertEqual((False, False), (sent[0]["unfurl_links"], sent[0]["unfurl_media"]))
 
 
 if __name__ == "__main__":
