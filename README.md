@@ -209,3 +209,9 @@ VPS へのデプロイを想定しています。`deploy/` 配下に設定例が
 - `deploy/systemd/` — systemd サービスユニットサンプル
 
 詳細は [docs/deploy_socket_slack_bot_riumu.md](docs/deploy_socket_slack_bot_riumu.md) を参照してください。
+
+## ライセンス
+
+© 2026 torifo. All rights reserved.
+
+無断での利用・改変・再配布はできません。
